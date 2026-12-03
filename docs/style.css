@@ -91,7 +91,7 @@ td.r,th.r{text-align:right}
 .card .top{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .card .when{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:center}
 .card .amt{font-weight:700;white-space:nowrap}
-.card .amt.plus{color:var(--debt)} .card .amt.minus{color:var(--paid)}
+.card .amt.plus{color:var(--debt)} .card .amt.minus{color:var(--paid)} .card .amt.back{color:var(--debt);text-decoration:underline dashed}
 .card .desc{font-size:14px}
 .card .desc small{display:block;color:var(--muted);font-size:12px}
 .card .bal{font-size:12px;color:var(--muted)}
@@ -116,7 +116,7 @@ td.r,th.r{text-align:right}
 .dayhead .dl b{display:block;font-size:15px}
 .dayhead small{display:block;color:var(--muted);font-size:12px}
 .dayhead .dr{text-align:right;font-weight:700;display:grid;gap:2px}
-.dayhead .dr .plus{color:var(--debt)} .dayhead .dr .minus{color:var(--paid)}
+.dayhead .dr .plus{color:var(--debt)} .dayhead .dr .minus{color:var(--paid)} .dayhead .dr .back{color:var(--debt);text-decoration:underline dashed}
 .dayhead .chev{color:var(--muted)}
 .daybody{display:grid;gap:8px;padding:0 10px 10px}
 .dayphotos{display:flex;gap:6px;overflow-x:auto}
@@ -146,3 +146,6 @@ button.pm{padding:1px 8px;margin-left:6px;font-weight:700;font-size:13px}
 .rp tfoot td{font-weight:600;border-top:1px solid var(--line)}
 .rp .rpsum .main{grid-column:1/-1}
 .rp .rpsum .v,.rp td.num{white-space:nowrap}
+
+.tag.back{background:transparent;color:var(--debt);border:1px dashed var(--debt)}
+.signrow{display:flex;gap:8px;align-items:stretch} .signrow input{flex:1;min-width:0} .signrow button{min-width:44px;font-size:18px;font-weight:700;border:1px solid currentColor;border-radius:10px}

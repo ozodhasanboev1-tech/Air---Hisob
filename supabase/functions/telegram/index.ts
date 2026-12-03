@@ -31,6 +31,7 @@ const HELP = [
   "Air hisob-kitobi boti.",
   "",
   "To'lov: «naqd 500$», «perech 785 $ Elyor uchun», «perech 5 000 000 so'm kurs 12650». Bot qaysi firmaga ekanini so'raydi. Firma nomini oldinga yozsangiz so'ramaydi: «timson naqd 500$».",
+  "Qo'shish (qoldiqqa qo'shiladi): summa oldiga minus — «naqd -500$» yoki «timson naqd -500 000 so'm kurs 12650».",
   "O'qilmagan rasmlar: «qayta o'qi»",
   "Bekor qilish: «otkaz perech 04.10» yoki «otkaz naqd 04.10 500$» (yoki ✅ xabariga javoban «otkaz»)",
   "Qoldiq: «qoldiq» (hamma firmalar) yoki «qoldiq timson»",
@@ -283,7 +284,9 @@ async function savePayment(msg: any, p: Payment, firm: Firm, id: string): Promis
 
 function confirmText(p: Payment, firm: Firm, date: string) {
   const uzs = p.sumUzs ? ` (${fmt(p.sumUzs)} so'm, kurs ${fmt(p.rate!)})` : "";
-  return `✅ ${METHOD_LABEL[p.method]} ${fmt(p.amount!)} $${uzs} yozildi (${ddmm(date)}) · ${firm.name}`;
+  // A minus amount is money back to us: it adds to the balance instead of reducing it.
+  const back = p.amount! < 0 ? " — minus: qoldiqqa qo'shildi" : "";
+  return `✅ ${METHOD_LABEL[p.method]} ${fmt(p.amount!)} $${uzs} yozildi (${ddmm(date)}) · ${firm.name}${back}`;
 }
 
 async function onButton(q: any) {
@@ -357,7 +360,7 @@ async function cancel(msg: any, text: string, isPrivate: boolean) {
     if (method) q += `&method=eq.${method}`;
     if (firmId) q += `&firm=eq.${firmId}`;
     found = (await rest(q)).map(rowToEntry);
-    if (amount) found = found.filter((e) => Math.abs((e.amount || 0) - amount!) < 0.01 || Math.abs((e.sumUzs || -1) - amount!) < 1);
+    if (amount) found = found.filter((e) => Math.abs(Math.abs(e.amount || 0) - Math.abs(amount!)) < 0.01 || Math.abs(Math.abs(e.sumUzs || -1) - Math.abs(amount!)) < 1);
   }
 
   if (found.length === 0) return void await reply("Bu sanada bunday to'lov topilmadi.");
