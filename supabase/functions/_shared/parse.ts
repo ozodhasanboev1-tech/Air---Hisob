@@ -86,6 +86,7 @@ const methodOf = (w: string): "naqd" | "perechisleniya" =>
 
 const NUM = "(\\d[\\d\\s.,]*\\d|\\d)";
 const MULT = "(mln|млн|million|ming|минг|тыс|k)?";
+const SIGN = "([-−–])?";
 const SOM_RE = /(so['‘’`ʻ]?m|сум|сўм|uzs)/i;
 const USD_RE = /(\$|dollar|доллар|usd|долл)/i;
 
@@ -112,21 +113,25 @@ export function parsePayment(text: string): Payment | null {
     rate = parseAmount(n);
     return " ";
   });
-  let method: string, num: string, mult: string | undefined, rest: string;
-  let m = t.match(new RegExp(`^${METHOD_RE}\\s*[:\\-]?\\s*\\$?\\s*${NUM}\\s*${MULT}(?=\\s|$|\\$|[a-zа-яʻ'])(.*)$`, "isu"));
+  let method: string, num: string, mult: string | undefined, rest: string, s1: string | undefined, s2: string | undefined;
+  // A minus written right before the number («naqd -500$», «-500 000 so'm naqd») means money that
+  // comes back to us: it is stored as a negative payment and so adds to the balance (owner, 03.12).
+  // «naqd - 500» (minus followed by a space) stays a plain separator, as before.
+  let m = t.match(new RegExp(`^${METHOD_RE}\\s*(?::\\s*|-\\s+)?${SIGN}\\s*\\$?\\s*${SIGN}${NUM}\\s*${MULT}(?=\\s|$|\\$|[a-zа-яʻ'])(.*)$`, "isu"));
   if (m) {
-    [, method, num, mult, rest] = m;
+    [, method, s1, s2, num, mult, rest] = m;
   } else {
-    m = t.match(new RegExp(`^\\$?\\s*${NUM}\\s*${MULT}\\s*(\\$|dollar|usd|so['‘’\`ʻ]?m|сум|сўм)?\\s+${METHOD_RE}(?=\\s|$)(.*)$`, "isu"));
+    m = t.match(new RegExp(`^${SIGN}\\s*\\$?\\s*${SIGN}${NUM}\\s*${MULT}\\s*(\\$|dollar|usd|so['‘’\`ʻ]?m|сум|сўм)?\\s+${METHOD_RE}(?=\\s|$)(.*)$`, "isu"));
     if (!m) return null;
     let cur: string | undefined;
-    [, num, mult, cur, method, rest] = m;
+    [, s1, s2, num, mult, cur, method, rest] = m;
     rest = (cur || "") + " " + rest;
   }
-  const value = applyMult(parseAmount(num), mult);
-  if (!(value > 0)) return null;
+  const abs = applyMult(parseAmount(num), mult);
+  if (!(abs > 0)) return null;
+  const value = s1 || s2 ? -abs : abs;
   const isUsd = USD_RE.test(rest) || /\$/.test(t.slice(0, 40));
-  const isSom = SOM_RE.test(rest) || (!isUsd && value >= 100_000);
+  const isSom = SOM_RE.test(rest) || (!isUsd && abs >= 100_000);
   const note = rest
     .replace(/\$|\b(dollar|usd)\b|доллар|so['‘’`ʻ]?m\b|сум|сўм|\buzs\b/gi, " ")
     .replace(/\s+/g, " ").trim();
@@ -151,8 +156,8 @@ export function parseCancel(text: string, nowYear: number) {
   }
   const mm = t.match(new RegExp(METHOD_RE, "i"));
   const rest = d ? t.replace(d[0], " ") : t;
-  const a = rest.match(/(\d[\d\s.,]*\d|\d)\s*\$?/);
-  return { date, method: mm ? methodOf(mm[1]) : undefined, amount: a ? parseAmount(a[1]) : undefined };
+  const a = rest.match(/([-−–])?(\d[\d\s.,]*\d|\d)\s*\$?/);
+  return { date, method: mm ? methodOf(mm[1]) : undefined, amount: a ? (a[1] ? -1 : 1) * parseAmount(a[2]) : undefined };
 }
 
 export const BALANCE_RE = /^\/?(qoldiq|қолдиқ|колдик|остаток|balans|баланс|qarz|қарз)(?![\p{L}])/iu;

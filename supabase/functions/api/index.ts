@@ -46,8 +46,9 @@ function cleanEntry(e: any, firms: Firm[]): Entry | null {
     return { ...base, kind: "shipment", items, total, gross, discountPct: pct, sender: e.sender ?? null };
   }
   if (e.kind === "payment") {
+    // Negative = money back to us (adds to the balance); zero is not a payment.
     const amount = num(e.amount);
-    if (!(amount > 0)) return null;
+    if (!amount) return null;
     return {
       ...base,
       kind: "payment",

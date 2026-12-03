@@ -6,7 +6,7 @@
   const API = window.AIR_CONFIG.apiUrl;
 
   const fmt = (n) => { const r = Math.round((n || 0) * 100) / 100; const a = Math.abs(r), i = Math.floor(a), f = Math.round((a - i) * 100); return (r < 0 ? '−' : '') + String(i).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (f ? '.' + String(f).padStart(2, '0') : ''); };
-  const parseNum = (s) => { const t = String(s ?? '').replace(/[\s ]/g, '').replace(/,/g, '.'); const v = parseFloat(t); return isFinite(v) ? v : 0; };
+  const parseNum = (s) => { const t = String(s ?? '').replace(/[\s ]/g, '').replace(/[−–]/g, '-').replace(/,/g, '.'); const v = parseFloat(t); return isFinite(v) ? v : 0; };
   const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
@@ -321,20 +321,23 @@
   $('cUzs').onclick = () => setCur('UZS');
   $('payAmount').addEventListener('input', updConv); $('payRate').addEventListener('input', updConv);
   $('mCash').onclick = () => setMethod('naqd');
+  // iPhone's number pad has no minus key, so the ± button flips the sign of the sum.
+  $('paySign').onclick = () => { const el = $('payAmount'), v = el.value.trim(); el.value = /^[-−–]/.test(v) ? v.replace(/^[-−–]\s*/, '') : '-' + v; updConv(); el.focus(); };
   $('mBank').onclick = () => setMethod('perechisleniya');
   function resetPay() { payEditId = null; $('payDate').value = today(); $('payAmount').value = ''; $('payRate').value = ''; $('payNote').value = ''; $('payEditing').hidden = true; setMethod('naqd'); setCur('USD'); }
   $('payCancel').onclick = () => { resetPay(); msg('payMsg', ''); showTab('ledger'); };
   $('payForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const raw = parseNum($('payAmount').value), rate = parseNum($('payRate').value);
-    if (!(raw > 0)) { msg('payMsg', 'Summani kiriting.', true); return; }
+    // A minus sum is money back to us: it adds to the balance (owner, 03.12).
+    if (!raw) { msg('payMsg', 'Summani kiriting.', true); return; }
     if (cur === 'UZS' && !(rate > 0)) { msg('payMsg', 'So\'mdagi to\'lov uchun kursni kiriting.', true); return; }
     const amount = cur === 'UZS' ? Math.round(raw / rate * 100) / 100 : raw;
     const prev = payEditId && entries.find((x) => x.id === payEditId);
     const data = { kind: 'payment', method, date: $('payDate').value || today(), amount, note: $('payNote').value.trim(), createdAt: prev ? prev.createdAt : Date.now(), source: prev ? prev.source : 'app', sender: prev ? prev.sender : null };
     if (cur === 'UZS') { data.sumUzs = raw; data.rate = rate; }
     const btn = e.submitter; if (btn) btn.disabled = true;
-    try { await saveEntry(payEditId, data); resetPay(); msg('payMsg', 'Saqlandi: ' + fmt(amount) + ' $'); haptic('success'); showTab('ledger'); }
+    try { await saveEntry(payEditId, data); resetPay(); msg('payMsg', 'Saqlandi: ' + fmt(amount) + ' $' + (amount < 0 ? ' (qoldiqqa qo\'shildi)' : '')); haptic('success'); showTab('ledger'); }
     catch (err) { msg('payMsg', err.message, true); haptic('error'); }
     finally { if (btn) btn.disabled = false; }
   });
@@ -345,6 +348,7 @@
   // ---------- ledger ----------
   const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
   const amountOf = (e) => (e.kind === 'shipment' ? (e.total || 0) : (e.amount || 0));
+  const payTag = (e) => (e.method === 'perechisleniya' ? '<span class="tag bank">PERECH.</span>' : '<span class="tag cash">NAQD</span>') + (e.amount < 0 ? '<span class="tag back">+ QO\'SHISH</span>' : '');
 
   // Period for the Yuk / Naqd / Perechisleniya cards and the list below them. Opens on the current
   // month every time, so a new month starts from zero; the debt figure is always the full balance.
@@ -385,22 +389,23 @@
     fillPeriods(sorted);
     const p = $('periodSel').value, [from, to] = periodRange(p);
     const inPeriod = sorted.filter((e) => e.date >= from && e.date <= to);
-    let pShip = 0, cash = 0, bank = 0, nS = 0, nC = 0, nB = 0, hasOpening = false;
+    let pShip = 0, cash = 0, bank = 0, nS = 0, nC = 0, nB = 0, hasOpening = false, back = 0, nBack = 0;
     // The opening balance is a starting debt, not goods shipped in the period.
     const isOpening = (e) => e.id.startsWith('opening-');
     inPeriod.forEach((e) => {
       if (e.kind === 'shipment') { if (isOpening(e)) hasOpening = true; else { pShip += e.total || 0; nS++; } }
       else if (e.method === 'perechisleniya') { bank += e.amount || 0; nB++; } else { cash += e.amount || 0; nC++; }
+      if (e.kind !== 'shipment' && e.amount < 0) { back += -e.amount; nBack++; }
     });
     $('periodRange').textContent = p === 'all' ? '' : fmtDate(from) + ' – ' + fmtDate(to);
     $('totShip').textContent = fmt(pShip); $('totCash').textContent = fmt(cash); $('totBank').textContent = fmt(bank);
-    $('cntShip').textContent = nS + ' ta ro\'yxat' + (hasOpening ? ', ostatkasiz' : ''); $('cntCash').textContent = nC + ' marta'; $('cntBank').textContent = nB + ' marta';
+    $('cntShip').textContent = nS + ' ta ro\'yxat' + (hasOpening ? ', ostatkasiz' : ''); $('cntCash').textContent = nC + ' marta' + (nBack ? ', shundan +' + fmt(back) + ' qo\'shilgan' : ''); $('cntBank').textContent = nB + ' marta';
     const v = $('balVal');
     if (bal > 0.004) { $('balLabel').textContent = firmName() + '\'ga qarzimiz'; v.className = 'v num debt'; v.textContent = fmt(bal) + ' $'; $('balHint').textContent = 'Jami: yuklar ' + fmt(ship) + ' − to\'lovlar ' + fmt(paid); }
     else if (bal < -0.004) { $('balLabel').textContent = 'Ortiqcha to\'langan'; v.className = 'v num over'; v.textContent = fmt(-bal) + ' $'; $('balHint').textContent = firmName() + ' keyingi yuklarda hisobga oladi'; }
     else { $('balLabel').textContent = 'Qarz yo\'q'; v.className = 'v num'; v.textContent = '0 $'; $('balHint').textContent = entries.length ? 'Hisob teng' : 'Birinchi yuk yoki to\'lovni qo\'shing'; }
     const barBase = Math.max(pShip, cash + bank, 1);
-    $('barCash').style.width = (cash / barBase * 100) + '%'; $('barBank').style.width = (bank / barBase * 100) + '%';
+    $('barCash').style.width = (Math.max(cash, 0) / barBase * 100) + '%'; $('barBank').style.width = (Math.max(bank, 0) / barBase * 100) + '%';
 
     const shown = [...inPeriod].reverse();
     $('periodTxt').textContent = 'Yuk ' + fmt(pShip) + ' · to\'lov ' + fmt(cash + bank);
@@ -411,16 +416,17 @@
     } else {
       const card = (e) => {
         const isS = e.kind === 'shipment';
-        const tag = isS ? '<span class="tag ship">YUK</span>' : (e.method === 'perechisleniya' ? '<span class="tag bank">PERECH.</span>' : '<span class="tag cash">NAQD</span>');
+        const isBack = !isS && e.amount < 0; // minus payment: adds to the balance
+        const tag = isS ? '<span class="tag ship">YUK</span>' : payTag(e);
         const its = e.items || [];
         const noPrice = its.filter((i) => !i.price).length;
         const src = e.source === 'telegram' ? ' · Telegram' : '';
         const desc = isS
           ? esc(its.slice(0, 2).map((i) => i.name + ' ' + fmt(i.qty) + unitLabel()).join(', ')) + (its.length > 2 ? ' va yana ' + (its.length - 2) + ' ta' : '') + `<small>${e.note ? esc(e.note) : 'manzil yo\'q'}${e.discountPct ? ' · −' + fmt(e.discountPct) + '% (' + fmt(e.gross) + ' $ dan)' : ''}${src}${noPrice ? ' · <span style="color:var(--debt)">' + noPrice + ' tasi narxsiz</span>' : ''}</small>`
-          : esc(e.note || 'To\'lov') + '<small>' + [e.sumUzs ? fmt(e.sumUzs) + ' so\'m, kurs ' + fmt(e.rate) : '', e.source === 'telegram' ? 'Telegram' : ''].filter(Boolean).join(' · ') + '</small>';
+          : esc(e.note || (isBack ? 'Qo\'shilgan summa' : 'To\'lov')) + '<small>' + [isBack ? 'qoldiqqa qo\'shildi' : '', e.sumUzs ? fmt(e.sumUzs) + ' so\'m, kurs ' + fmt(e.rate) : '', e.source === 'telegram' ? 'Telegram' : ''].filter(Boolean).join(' · ') + '</small>';
         const open = !openDetail.has(e.id);
         return `<div class="card">
-          <div class="top"><span class="when num">${tag}${fmtDate(e.date)}</span><span class="amt num ${isS ? 'plus' : 'minus'}">${isS ? '+' : '−'}${fmt(amountOf(e))} $</span></div>
+          <div class="top"><span class="when num">${tag}${fmtDate(e.date)}</span><span class="amt num ${isS ? 'plus' : isBack ? 'back' : 'minus'}">${isS || isBack ? '+' : '−'}${fmt(Math.abs(amountOf(e)))} $</span></div>
           <div class="desc">${desc}</div>
           ${origShown.has(e.id) ? origHtml(e.id) : ''}
           ${isS && open ? `<ul>${its.map((i) => `<li>${esc(i.name)} — <span class="num">${fmt(i.qty)} × ${i.price ? fmt(i.price) : '?'} = ${fmt(i.qty * i.price)} $</span></li>`).join('')}</ul>` : ''}
@@ -432,7 +438,7 @@
       shown.forEach((e) => { const d = days[days.length - 1]; if (d && d.date === e.date) d.list.push(e); else days.push({ date: e.date, list: [e] }); });
       box.innerHTML = days.map((d) => {
         const ships = d.list.filter((e) => e.kind === 'shipment'), pays = d.list.filter((e) => e.kind !== 'shipment');
-        const sS = ships.reduce((t, e) => t + (e.total || 0), 0), sP = pays.reduce((t, e) => t + (e.amount || 0), 0);
+        const sS = ships.reduce((t, e) => t + (e.total || 0), 0), sP = pays.reduce((t, e) => t + Math.max(e.amount || 0, 0), 0), sB = pays.reduce((t, e) => t + Math.max(-(e.amount || 0), 0), 0);
         const boxes = ships.reduce((t, e) => t + (e.items || []).reduce((u, i) => u + (i.qty || 0), 0), 0);
         const isOpen = openDays.has(d.date);
         const who = [...new Set(ships.map((e) => e.note).filter(Boolean))];
@@ -443,7 +449,7 @@
         return `<div class="day${isOpen ? ' open' : ''}">
           <button class="dayhead" data-act="day" data-day="${d.date}" aria-expanded="${isOpen}">
             <span class="dl"><b>${fmtDate(d.date)}</b><small>${parts}${who.length ? ' — ' + esc(who.slice(0, 4).join(', ')) + (who.length > 4 ? '…' : '') : ''}</small></span>
-            <span class="dr num">${sS ? '<span class="plus">+' + fmt(sS) + ' $</span>' : ''}${sP ? '<span class="minus">−' + fmt(sP) + ' $</span>' : ''}<small>Qoldiq: ${fmt(balAfter[d.list[0].id])} $</small></span>
+            <span class="dr num">${sS ? '<span class="plus">+' + fmt(sS) + ' $</span>' : ''}${sP ? '<span class="minus">−' + fmt(sP) + ' $</span>' : ''}${sB ? '<span class="back">+' + fmt(sB) + ' $</span>' : ''}<small>Qoldiq: ${fmt(balAfter[d.list[0].id])} $</small></span>
             <span class="chev">${isOpen ? '▴' : '▾'}</span>
           </button>
           ${isOpen ? `<div class="daybody">${strip}${d.list.map(card).join('')}</div>` : ''}
@@ -535,7 +541,7 @@
       : '<tr><td colspan="5" class="empty">Bu davrda to\'lov yo\'q</td></tr>';
     $('rpFoot').innerHTML = rows.length > 1 ? `<tr><td>Jami</td><td class="r num">${d(cash)}</td><td class="r num">${d(bank)}</td><td class="r num">${fmt(cash + bank)}</td><td class="r num">${shown.length}</td></tr>` : '';
     $('rpList').innerHTML = [...shown].reverse().map((e) => `<div class="card">
-      <div class="top"><span class="when num">${isBank(e) ? '<span class="tag bank">PERECH.</span>' : '<span class="tag cash">NAQD</span>'}${fmtDate(e.date)}</span><span class="amt num minus">${fmt(e.amount)} $</span></div>
+      <div class="top"><span class="when num">${payTag(e)}${fmtDate(e.date)}</span><span class="amt num ${e.amount < 0 ? 'back' : 'minus'}">${e.amount < 0 ? '+' + fmt(-e.amount) : fmt(e.amount)} $</span></div>
       <div class="desc">${esc(nameOf(e.firm || 'air'))}${e.note ? ' — ' + esc(e.note) : ''}${e.sumUzs ? `<small>${fmt(e.sumUzs)} so'm, kurs ${fmt(e.rate)}</small>` : ''}</div>
     </div>`).join('');
   }

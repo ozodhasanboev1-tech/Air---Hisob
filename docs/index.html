@@ -153,7 +153,7 @@
       <button type="button" id="cUzs" aria-pressed="false">So'm (kurs bilan)</button>
     </div>
     <div class="row">
-      <label>Summa<input type="text" inputmode="decimal" id="payAmount" placeholder="1 000" required></label>
+      <label>Summa <small>(minus bilan yozsangiz qoldiqqa qo'shiladi)</small><span class="signrow"><button type="button" class="ghost" id="paySign" aria-label="Minus / plyus">±</button><input type="text" inputmode="decimal" id="payAmount" placeholder="1 000 yoki -1 000" required></span></label>
       <label id="rateWrap" hidden>Kurs, 1$ = so'm<input type="text" inputmode="numeric" id="payRate" placeholder="12 650"></label>
     </div>
     <span class="example" id="payConv"></span>
