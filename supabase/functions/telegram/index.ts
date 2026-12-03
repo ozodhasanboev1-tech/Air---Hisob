@@ -14,6 +14,10 @@ import { downloadFile, send, tg } from "../_shared/telegram.ts";
 import { bytesToBase64, hasOcrKey, INVOICE_HINT, ocrErrorText, readListPhoto } from "../_shared/ocr.ts";
 import { canonical, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf } from "../_shared/sklad.ts";
 import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment } from "../_shared/parse.ts";
+import {
+  balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
+  readDealerPhoto, upsertDealerEntry,
+} from "../_shared/dealers.ts";
 
 const SECRET = Deno.env.get("TG_WEBHOOK_SECRET") || "";
 const OWNER_IDS = (Deno.env.get("OWNER_IDS") || "6158024788").split(",").map((s) => Number(s.trim()));
@@ -83,6 +87,14 @@ async function handle(update: any) {
   // One group shared by several brands (Timson, Ojifu, Morfose): its own handling below.
   if (group.length > 1) return void await brandGroupPost(msg, text, group, !!update.edited_message);
   const firm = group[0] ?? null;
+  // The dealers' group («Хисоб китоблар»): cash posts and Izzat aka's photos go to the dealer ledger.
+  if (isGroup && !firm) {
+    const dg = await getMeta("dealersGroup").catch(() => ({}));
+    if (dg?.chat_id && Number(dg.chat_id) === chat.id) {
+      await saveInbox(msg, !!update.edited_message).catch((e) => console.error("inbox", e));
+      return void await dealersPost(msg, dg, !!update.edited_message);
+    }
+  }
   // Groups not linked to a firm: keep every message raw so its format can be studied first.
   if (isGroup && !firm && !(OWNER_IDS.includes(from.id) && FIRM_CMD_RE.test(text))) {
     return void await saveInbox(msg, !!update.edited_message).catch((e) => console.error("inbox", e));
@@ -975,4 +987,145 @@ async function skladOpening(msg: any, body: string) {
     body: JSON.stringify({ id: `${firm.id}-opening`, firm: firm.id, kind: "opening", date, party: "", items: Object.entries(items).map(([sku, qty]) => ({ sku, qty })), source: "telegram", sender: who(msg.from || {}), original: { text: body, at: msg.date * 1000 }, created_at: msg.date * 1000, updated_at: new Date().toISOString() }),
   });
   await skladReport(msg.chat.id, ddmm(date));
+}
+
+// ---------- dealers (dillerlar): group «Хисоб китоблар» ----------
+// Muhammad / Abdurahim aka write cash payments as text; Izzat aka posts invoices, notes and notebook
+// pages as photos. Everything else (the owner's cash-order screenshots, chat) is only kept in inbox.
+const CUR_LABEL: Record<Cur, string> = { usd: "$", uzs: "so'm" };
+const money = (v: number, cur: Cur) => `${fmt(v)} ${CUR_LABEL[cur]}`;
+
+async function dealerFor(written: string, dealers: Dealer[]): Promise<{ dealer: Dealer; isNew: boolean; sure: boolean }> {
+  const m = matchDealer(written, dealers);
+  if (m) {
+    // Remember a new spelling, so the next post with it matches straight away.
+    const spelled = written.trim().replace(/\s+/g, " ");
+    if (m.sure && spelled && ![m.dealer.name, ...(m.dealer.aliases || [])].some((n) => norm(n) === norm(spelled))) {
+      await rest(`dealers?id=eq.${encodeURIComponent(m.dealer.id)}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ aliases: [...(m.dealer.aliases || []), spelled].slice(-20) }),
+      }).catch(() => {});
+    }
+    return { dealer: m.dealer, isNew: false, sure: m.sure };
+  }
+  const d = await createDealer(written.trim().replace(/\s+/g, " "));
+  dealers.push(d);
+  return { dealer: d, isNew: true, sure: false };
+}
+
+async function dealersPost(msg: any, cfg: any, edited: boolean) {
+  const from = msg.from || {};
+  if (from.is_bot) return;
+  const name = [from.first_name, from.last_name, from.username].filter(Boolean).join(" ");
+  const is = (re?: string) => !!re && new RegExp(re, "i").test(name);
+  if (msg.photo) {
+    if (!is(cfg.photos)) return;
+    if (edited) return void await notifyOwners(`✏️ Dillerlar: ${who(from)} ${when(msg.date)} dagi rasmni o'zgartirdi. Rasm qayta o'qilmadi, kerak bo'lsa ilovada tuzating.`);
+    return void await background(oneAtATime(() => dealerPhoto(msg)));
+  }
+  const text = (msg.text || "").trim();
+  if (!text || !is(cfg.kassa)) return;
+  const id = docId(msg.chat.id, msg.message_id);
+  const [old] = await rest(`dealer_entries?id=eq.${id}&select=*`);
+  const k = parseKassa(text);
+  if (!k) {
+    if (old) {
+      await deleteDealerEntries(id);
+      await notifyOwners(`✏️ Dillerlar: ${who(from)} kassa xabarini o'zgartirdi, endi u kassaga o'xshamaydi:\n«${text}»\nOldingi yozuv (${money(old.amount, old.cur)}) o'chirildi.`);
+    }
+    return;
+  }
+  const dealers = await listDealers();
+  const { dealer, isNew, sure } = await dealerFor(k.name, dealers);
+  const prev = old?.original;
+  const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
+  const doubt = isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${k.name}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
+  await upsertDealerEntry({
+    id, dealer: dealer.id, cur: k.cur, kind: "payment", method: "naqd", date: k.date || tashkentDate(msg.date),
+    amount: k.amount, note: k.mark ? `Kassa ${k.mark}` : "Kassa", doubt, source: "telegram", sender: who(from),
+    original: { text, from: who(from), at: msg.date * 1000, ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
+    created_at: old?.created_at ?? msg.date * 1000,
+  });
+  await react(msg);
+  const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, k.cur);
+  if (edited && old) {
+    await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, k.cur)}. Qoldiq: ${money(bal, k.cur)}.`);
+  } else if (doubt) {
+    await notifyOwners(`💵 Dillerlar: ${who(from)} kassasi ${money(k.amount, k.cur)} — ${doubt}. Qoldiq: ${money(bal, k.cur)}.\nNoto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating.`);
+  }
+}
+
+async function dealerPhoto(msg: any) {
+  const base = docId(msg.chat.id, msg.message_id);
+  const sender = who(msg.from || {});
+  const caption = (msg.caption || "").trim();
+  const sizes = msg.photo;
+  const { bytes, mediaType } = await downloadFile(sizes[sizes.length - 1].file_id);
+  const photo = await storePhoto(`dillerlar/${base}.${mediaType.includes("png") ? "png" : "jpg"}`, bytes, mediaType)
+    .catch((err) => (console.error("storePhoto", err), undefined));
+  const original = { photo, text: caption || undefined, from: sender, at: msg.date * 1000 };
+  if (!AUTO_OCR) return void await notifyOwners(`📷 Dillerlar: ${sender} ${when(msg.date)} dagi rasm saqlandi, lekin bot rasm o'qiy olmaydi (ANTHROPIC_API_KEY yo'q).`);
+  let r;
+  try {
+    r = await readDealerPhoto(bytesToBase64(bytes), mediaType, caption);
+  } catch (err) {
+    console.error("dealer photo", err);
+    return void await notifyOwners(`📷 Dillerlar: ${sender} ${when(msg.date)} dagi rasmni o'qiy olmadim (${ocrErrorText(err).slice(0, 80)}). Kerak bo'lsa ilovada qo'lda kiriting.`);
+  }
+  if (r.kind === "other" && !r.shipments.length) return;
+  const dealers = await listDealers();
+  let entries = await listDealerEntries();
+  const day = tashkentDate(msg.date);
+  const notes: string[] = [];
+  const doubt = r.doubts.length ? r.doubts.join("; ") : null;
+  // A notebook page whose dealer has no carried-over balance yet in this currency gives it one;
+  // a later page is compared with what the bot counted.
+  let pageOpened = false;
+  if (r.ledger) {
+    const { dealer, isNew } = await dealerFor(caption || r.dealer, dealers);
+    const cur: Cur = Math.abs(r.ledger.balance) >= 100000 ? "uzs" : r.ledger.cur;
+    const hasOpening = entries.some((e) => e.dealer === dealer.id && e.cur === cur && e.kind === "opening");
+    const asOf = r.ledger.lastDate && r.ledger.lastDate <= day ? r.ledger.lastDate : day;
+    if (!hasOpening) {
+      await upsertDealerEntry({
+        id: `${base}-open`, dealer: dealer.id, cur, kind: "opening", method: null, date: asOf, amount: r.ledger.balance,
+        note: "Daftardan ostatka", doubt, source: "telegram", sender, original, created_at: msg.date * 1000,
+      });
+      pageOpened = true;
+      notes.push(`📒 ${dealer.name}${isNew ? " (yangi diller)" : ""}: daftardagi qoldiq ${money(r.ledger.balance, cur)} (${asOf.slice(8)}.${asOf.slice(5, 7)}) ostatka qilib qo'yildi.`);
+    } else {
+      const counted = balanceOf(entries, dealer.id, cur, asOf);
+      const diff = Math.round((r.ledger.balance - counted) * 100) / 100;
+      if (Math.abs(diff) > (cur === "uzs" ? 1000 : 1)) {
+        notes.push(`⚠️ ${dealer.name}: daftarda ${money(r.ledger.balance, cur)}, botda ${money(counted, cur)} (${asOf.slice(8)}.${asOf.slice(5, 7)} gacha). Farq ${money(diff, cur)}. Yetishmagan yozuvni ilovada qo'shing yoki menga ayting.`);
+      }
+    }
+  }
+  // Invoices and notes become shipments, unless the page they sit on was just taken as the opening
+  // (the page already counts them) or the same shipment was booked from another photo.
+  if (!pageOpened) {
+    let n = 0;
+    for (const s of r.shipments) {
+      n++;
+      const { dealer, isNew, sure } = await dealerFor(r.kind === "ledger" ? (caption || r.dealer) : (s.dealer || caption || r.dealer), dealers);
+      const cur: Cur = s.total >= 100000 ? "uzs" : s.cur;
+      const date = s.date && s.date <= day ? s.date : day;
+      const dup = entries.find((e) => e.dealer === dealer.id && e.cur === cur && e.kind === "shipment" && !e.id.startsWith(base)
+        && Math.abs(e.amount - s.total) < 0.01 && Math.abs(Date.parse(e.date) - Date.parse(date)) <= 7 * 86400_000);
+      if (dup) continue;
+      const opening = entries.filter((e) => e.dealer === dealer.id && e.cur === cur && e.kind === "opening").sort((a, b) => a.date.localeCompare(b.date)).pop();
+      const d = [doubt, isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `diller aniq emas, ${dealer.name} deb yozildi` : null].filter(Boolean).join("; ") || null;
+      await upsertDealerEntry({
+        id: `${base}-${n}`, dealer: dealer.id, cur, kind: "shipment", method: null, date, amount: s.total,
+        items: s.items, note: r.kind === "invoice" ? "Nakladnoy" : "Qog'oz", doubt: d, source: "telegram", sender, original,
+        created_at: msg.date * 1000 + n,
+      });
+      entries = await listDealerEntries();
+      const inOpening = opening && date <= opening.date;
+      if (d || inOpening) {
+        notes.push(`📦 ${dealer.name}: yuk ${money(s.total, cur)} (${date.slice(8)}.${date.slice(5, 7)})${d ? ` — ${d}` : ""}${inOpening ? " — sanasi ostatkadan oldin, qoldiqqa qo'shilmadi" : ""}.`);
+      }
+    }
+  }
+  if (notes.length || doubt) await notifyOwners(`Dillerlar, ${sender} ${when(msg.date)}:\n${notes.join("\n") || "Rasm o'qildi"}${doubt && !notes.length ? `\n(${doubt})` : ""}`);
 }

@@ -17,6 +17,8 @@
 
   let sklad = []; // warehouse firms (SA): {id, name, skus, docs}
   const PAY_REPORT = '__pay'; // the «Jami to'lovlar» tab: payments of every firm together
+  const DEALERS = '__dealers'; // the «Dillerlar» tab: what dealers owe us, so'm and dollars apart
+  let dealers = null; // {list: [{id, name, region, phone, aliases}], entries: [...]} or null when not allowed
   let allEntries = [], entries = [], firms = [], firm = 'air', priceList = {}, items = [], method = 'naqd', cur = 'USD', shipEditId = null, payEditId = null;
   const openDetail = new Set(); // shipments whose item list the user folded away
   const openDays = new Set();
@@ -58,14 +60,14 @@
   async function load(quiet) {
     try {
       const d = await api('load');
-      allEntries = d.entries || []; firms = d.firms || []; sklad = d.sklad || [];
+      allEntries = d.entries || []; firms = d.firms || []; sklad = d.sklad || []; dealers = d.dealers || null;
       // A viewer only looks: the server refuses changes, and the buttons for them are hidden.
       const viewOnly = (d.user || {}).role === 'viewer';
       document.body.classList.toggle('viewonly', viewOnly);
       if (viewOnly && ['ship', 'pay'].includes((document.querySelector('.tabs button[aria-selected="true"]') || {}).dataset?.tab)) showTab('ledger');
       $('photoRow').hidden = !d.ocr;
       const all = [...firms, ...sklad];
-      if (!all.some((f) => f.id === firm) && !(firm === PAY_REPORT && firms.length > 1)) firm = (all.find((f) => f.id === storedFirm()) || firms[0] || { id: 'air' }).id;
+      if (!all.some((f) => f.id === firm) && !(firm === PAY_REPORT && firms.length > 1) && !(firm === DEALERS && dealers)) firm = (all.find((f) => f.id === storedFirm()) || firms[0] || { id: 'air' }).id;
       selectFirm(firm, true);
       const t = d.telegram || {};
       setStore('ok', 'Ulangan · ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }));
@@ -90,11 +92,18 @@
     const changed = id !== firm;
     firm = id;
     try { localStorage.setItem('firm', id); } catch (e) {}
-    const sk = sklad.find((x) => x.id === id), rp = id === PAY_REPORT;
+    const sk = sklad.find((x) => x.id === id), rp = id === PAY_REPORT, dl = id === DEALERS && !!dealers;
     $('skladPane').hidden = !sk;
     $('payReport').hidden = !rp;
-    document.querySelector('section.balance:not(.skl)').hidden = !!sk || rp;
-    document.querySelector('.tabs').hidden = !!sk || rp;
+    $('dealersPane').hidden = !dl;
+    document.querySelector('section.balance:not(.skl)').hidden = !!sk || rp || dl;
+    document.querySelector('.tabs').hidden = !!sk || rp || dl;
+    if (dl) {
+      document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = true; });
+      document.title = 'Dillerlar'; $('title').textContent = 'Dillerlar hisob-kitobi';
+      document.querySelector('header .sub').textContent = 'Dillerlarga chiqqan mol va ulardan kelgan pul: so\'m va dollar alohida';
+      drawFirms(); renderDealers(); return;
+    }
     if (rp) {
       document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = true; });
       document.title = 'Jami to\'lovlar'; $('title').textContent = 'Jami to\'lovlar';
@@ -132,7 +141,10 @@
     }).join('') + sklad.map((sk) => {
       const t = Object.values(stockOf(sk)).reduce((a, r) => a + qLeft(r), 0);
       return `<button type="button" data-firm="${esc(sk.id)}" aria-pressed="${sk.id === firm}">${esc(sk.name)} ombori<small class="num">${fmt(t)} k</small></button>`;
-    }).join('') + (firms.length > 1 ? `<button type="button" data-firm="${PAY_REPORT}" aria-pressed="${firm === PAY_REPORT}">Jami to'lovlar<small>hamma firma</small></button>` : '');
+    }).join('') + (dealers ? (() => {
+      const t = dealerTotals();
+      return `<button type="button" data-firm="${DEALERS}" aria-pressed="${firm === DEALERS}">Dillerlar<small class="num">${fmt(t.usd)} $ · ${fmtMln(t.uzs)}</small></button>`;
+    })() : '') + (firms.length > 1 ? `<button type="button" data-firm="${PAY_REPORT}" aria-pressed="${firm === PAY_REPORT}">Jami to'lovlar<small>hamma firma</small></button>` : '');
   }
   $('firmTabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) selectFirm(b.dataset.firm); });
   async function removeEntry(id) { await api('delete', { id }); await load(true); }
@@ -703,9 +715,186 @@
     renderSklad();
   });
 
+  // ---------- dillerlar: what each dealer owes us, so'm and dollars kept apart (owner, 03.12) ----------
+  // Balance per currency = the latest «ostatka» (from Izzat aka's notebook) + yuk − to'lov ± tuzatish,
+  // counting only what is dated after the ostatka (the notebook already holds the rest).
+  const DL_KIND = { opening: ['open', 'OSTATKA'], shipment: ['ship', 'YUK'], payment: ['cash', 'NAQD'], adjust: ['adj', 'TUZATISH'] };
+  const CUR = { usd: '$', uzs: 'so\'m' };
+  const fmtMln = (v) => (Math.abs(v) >= 1e6 ? fmt(Math.round(v / 1e5) / 10) + ' mln so\'m' : fmt(v) + ' so\'m');
+  let dlSel = null, dlDraft = null, dlDelAsk = null, dlDealerDraft = null;
+  const dlPhotos = {};
+  function dlOpening(list, cur) {
+    return list.filter((e) => e.cur === cur && e.kind === 'opening').sort((a, b) => a.date.localeCompare(b.date)).pop();
+  }
+  const counts = (e, op) => e.kind !== 'opening' && !(op && e.date <= op.date);
+  function dlBalance(id, cur) {
+    const own = dealers.entries.filter((e) => e.dealer === id && e.cur === cur);
+    const op = dlOpening(own, cur);
+    let s = op ? Number(op.amount) : 0;
+    own.forEach((e) => { if (counts(e, op)) s += e.kind === 'payment' ? -e.amount : +e.amount; });
+    return Math.round(s * 100) / 100;
+  }
+  function dealerTotals() {
+    const t = { usd: 0, uzs: 0 };
+    if (dealers) dealers.list.forEach((d) => { t.usd += dlBalance(d.id, 'usd'); t.uzs += dlBalance(d.id, 'uzs'); });
+    return t;
+  }
+  const balCell = (v, cur) => (v ? `<td class="r num${v < 0 ? ' over' : ''}">${fmt(v)}</td>` : '<td class="r num example">—</td>');
+  function renderDealers() {
+    if (!dealers) return;
+    const t = dealerTotals();
+    $('dlUsd').textContent = fmt(t.usd) + ' $'; $('dlUzs').textContent = fmt(t.uzs) + ' so\'m';
+    $('dlHint').textContent = dealers.list.length + ' ta diller';
+    $('dlListPanel').hidden = !!dlSel; $('dlOne').hidden = !dlSel;
+    $('dlForm').innerHTML = dlDealerDraft && !dlSel ? dealerFormHtml() : '';
+    if (dlSel) return renderDealer();
+    const q = norm($('dlSearch').value || '');
+    const last = {};
+    dealers.entries.forEach((e) => { if (!last[e.dealer] || e.date > last[e.dealer]) last[e.dealer] = e.date; });
+    const rows = dealers.list.filter((d) => !q || norm([d.name, d.region, ...(d.aliases || [])].join(' ')).includes(q))
+      .map((d) => ({ d, usd: dlBalance(d.id, 'usd'), uzs: dlBalance(d.id, 'uzs') }))
+      .sort((a, b) => (Math.abs(b.usd) + Math.abs(b.uzs) / 12000) - (Math.abs(a.usd) + Math.abs(a.uzs) / 12000) || a.d.name.localeCompare(b.d.name));
+    const doubts = new Set(dealers.entries.filter((e) => e.doubt).map((e) => e.dealer));
+    $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(uzs)}</tr>`).join('')
+      : `<tr><td colspan="3" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
+  }
+  function renderDealer() {
+    const d = dealers.list.find((x) => x.id === dlSel);
+    if (!d) { dlSel = null; return renderDealers(); }
+    const usd = dlBalance(d.id, 'usd'), uzs = dlBalance(d.id, 'uzs');
+    const v = (x, cur) => `<span class="${x < 0 ? 'over' : ''}">${fmt(x)} ${CUR[cur]}</span>`;
+    $('dlHead').innerHTML = dlDealerDraft ? dealerFormHtml() : `<div class="dlhead"><h2>${esc(d.name)}</h2>
+      <span class="example">${esc([d.region, d.phone].filter(Boolean).join(' · ') || 'viloyat va telefon yozilmagan')}</span>
+      <div class="two"><div><div class="k">Qarzi, dollar</div><div class="v num">${v(usd, 'usd')}</div></div><div><div class="k">Qarzi, so'm</div><div class="v num">${v(uzs, 'uzs')}</div></div></div></div>`;
+    const own = dealers.entries.filter((e) => e.dealer === d.id);
+    const ops = { usd: dlOpening(own, 'usd'), uzs: dlOpening(own, 'uzs') };
+    const list = own.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || 0) - (a.created_at || 0));
+    $('dlMoves').innerHTML = (dlDraft ? dlEntryFormHtml() : '') + (list.length ? list.map((e) => {
+      let [cls, label] = DL_KIND[e.kind] || ['adj', e.kind];
+      if (e.kind === 'payment' && e.method === 'perechisleniya') { cls = 'bank'; label = 'PERECH.'; }
+      const op = ops[e.cur], inOp = e.kind !== 'opening' && op && e.date <= op.date, stale = e.kind === 'opening' && op && op.id !== e.id;
+      const sign = e.kind === 'payment' ? (e.amount < 0 ? '+' : '−') : e.kind === 'opening' ? '' : e.amount < 0 ? '' : '+';
+      const amt = e.kind === 'payment' ? Math.abs(e.amount) : e.amount;
+      const o = e.original || {};
+      const t = o.at ? new Date(o.at).toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+      const ph = dlPhotos[e.id];
+      return `<div class="card${inOp || stale ? ' muted' : ''}">
+        <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(e.date)}</span><span class="amt num ${e.kind === 'payment' ? 'minus' : e.kind === 'shipment' ? 'plus' : ''}">${sign}${fmt(amt)} <span class="cur">${CUR[e.cur]}</span></span></div>
+        <div class="desc">${esc(e.note || '')}<small>${esc([o.from || e.sender, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
+        ${(e.items || []).length ? `<details><summary class="example">${e.items.length} ta tovar</summary><ul>${e.items.map((i) => `<li>${esc(i.name)} — <span class="num">${fmt(i.qty)} × ${fmt(i.price)} = ${fmt(i.sum || i.qty * i.price)}</span></li>`).join('')}</ul></details>` : ''}
+        ${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}
+        ${inOp ? '<span class="warn">Sanasi ostatkadan oldin yoki o\'sha kuni: ostatka ichida, qoldiqqa qayta qo\'shilmadi</span>' : ''}
+        ${stale ? '<span class="example">Eski ostatka, yangisi bor</span>' : ''}
+        ${o.text ? `<details><summary class="example">💬 Asli</summary><div class="orig"><pre>${esc(o.text)}</pre></div></details>` : ''}
+        ${o.photo ? (ph && ph.photo ? `<div class="orig"><a href="${esc(ph.photo)}" target="_blank" rel="noopener"><img src="${esc(ph.photo)}" alt="Asl rasm"></a></div>` : `<div class="acts"><button class="ghost" data-dlphoto="${esc(e.id)}">${ph && ph.loading ? 'Yuklanmoqda…' : '📷 Asli'}</button></div>`) : ''}
+        <div class="acts"><button class="ghost" data-act="edit" data-dledit="${esc(e.id)}">Tahrirlash</button><button class="ghost danger" data-act="del" data-dldel="${esc(e.id)}">${dlDelAsk === e.id ? 'Rostdan o\'chirilsinmi?' : 'O\'chirish'}</button></div>
+      </div>`;
+    }).join('') : '<div class="empty"><b>Hali yozuv yo\'q</b>Ostatka, yuk yoki to\'lov qo\'shing.</div>');
+  }
+  function dealerFormHtml() {
+    const d = dlDealerDraft;
+    return `<form class="card" id="dlDealerForm">
+      <div class="editing"><span>${d.id ? 'Dillerni tahrirlash' : 'Yangi diller'}</span><button type="button" class="ghost" data-dlf="dcancel">Bekor qilish</button></div>
+      <div class="row">
+        <label>Ismi<input data-dd="name" value="${esc(d.name)}" placeholder="masalan, Икболжон Фаргона"></label>
+        <label>Viloyat<input data-dd="region" value="${esc(d.region)}" placeholder="Farg'ona"></label>
+        <label>Telefon<input data-dd="phone" value="${esc(d.phone)}" inputmode="tel" placeholder="+998 …"></label>
+      </div>
+      <label>Boshqa yozilishlari (vergul bilan) <small>bot kassa xabaridagi ismni shular bilan ham taniydi</small><input data-dd="aliases" value="${esc((d.aliases || []).join(', '))}" placeholder="Iqboljon Fargona, Ikboljon"></label>
+      <div class="row" style="justify-content:space-between">${d.id ? '<button type="button" class="ghost danger" data-dlf="ddel">Dillerni o\'chirish</button>' : '<span></span>'}<span class="msg" id="dlDealerMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
+    </form>`;
+  }
+  const DL_KIND_OPTS = [['shipment', 'Yuk (+)'], ['payment', 'To\'lov (−)'], ['adjust', 'Tuzatish (+ / −)'], ['opening', 'Ostatka']];
+  function dlEntryFormHtml() {
+    const e = dlDraft;
+    return `<form class="card" id="dlEntryForm">
+      <div class="editing"><span>${e.id ? 'Yozuvni tahrirlash' : 'Yangi yozuv'}</span><button type="button" class="ghost" data-dlf="cancel">Bekor qilish</button></div>
+      <div class="row">
+        <label>Turi<select data-de="kind">${DL_KIND_OPTS.map(([v, l]) => `<option value="${v}"${e.kind === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Sana<input type="date" data-de="date" value="${esc(e.date)}"></label>
+      </div>
+      <div class="seg" role="group" aria-label="Valyuta"><button type="button" data-decur="usd" aria-pressed="${e.cur === 'usd'}">Dollar ($)</button><button type="button" data-decur="uzs" aria-pressed="${e.cur === 'uzs'}">So'm (SA, LEAF)</button></div>
+      ${e.kind === 'payment' ? `<div class="seg" role="group" aria-label="To'lov turi"><button type="button" data-demethod="naqd" aria-pressed="${e.method !== 'perechisleniya'}">Naqd (kassa)</button><button type="button" data-demethod="perechisleniya" aria-pressed="${e.method === 'perechisleniya'}">Perechisleniya</button></div>` : ''}
+      <label>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
+      ${e.kind === 'opening' ? '<p class="example">Ostatka sanasi va undan oldingi yozuvlar qoldiqqa qayta qo\'shilmaydi.</p>' : ''}
+      <label>Izoh<input data-de="note" value="${esc(e.note || '')}" placeholder="nima uchun, kim orqali…"></label>
+      <div class="row" style="justify-content:flex-end"><span class="msg" id="dlEntryMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
+    </form>`;
+  }
+  $('dlSearch').addEventListener('input', renderDealers);
+  $('dlRows').addEventListener('click', (ev) => { const tr = ev.target.closest('tr[data-dl]'); if (tr) { dlSel = tr.dataset.dl; dlDraft = null; dlDealerDraft = null; renderDealers(); window.scrollTo({ top: 0 }); } });
+  $('dlBack').onclick = () => { dlSel = null; dlDraft = null; dlDealerDraft = null; renderDealers(); };
+  $('dlAdd').onclick = () => { dlDealerDraft = { id: null, name: '', region: '', phone: '', aliases: [] }; renderDealers(); };
+  $('dlEditDealer').onclick = () => { const d = dealers.list.find((x) => x.id === dlSel); if (d) { dlDealerDraft = Object.assign({}, d); renderDealers(); } };
+  document.querySelector('.dlbtns').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button[data-dlnew]'); if (!b) return;
+    const own = dealers.entries.filter((e) => e.dealer === dlSel);
+    const cur = (own[own.length - 1] || {}).cur || 'usd';
+    dlDraft = { id: null, kind: b.dataset.dlnew, cur, method: 'naqd', date: today(), amount: 0, note: '' };
+    dlDelAsk = null; renderDealers();
+  });
+  const pane = $('dealersPane');
+  pane.addEventListener('input', (ev) => {
+    const t = ev.target;
+    if (t.dataset.dd && dlDealerDraft) dlDealerDraft[t.dataset.dd] = t.dataset.dd === 'aliases' ? t.value.split(',') : t.value;
+    if (t.dataset.de && dlDraft) {
+      dlDraft[t.dataset.de] = t.dataset.de === 'amount' ? parseNum(t.value) : t.value;
+      if (t.dataset.de === 'kind') renderDealers();
+    }
+  });
+  pane.addEventListener('click', async (ev) => {
+    const c = ev.target.closest('button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto]');
+    if (!c) return;
+    if (c.dataset.dlf === 'cancel') { dlDraft = null; return renderDealers(); }
+    if (c.dataset.dlf === 'dcancel') { dlDealerDraft = null; return renderDealers(); }
+    if (c.dataset.dlf === 'ddel') {
+      if (!confirmDel(c)) return;
+      try { await api('dealerDelete', { id: dlDealerDraft.id }); dlDealerDraft = null; dlSel = null; haptic('success'); await load(true); } catch (err) { msg('dlDealerMsg', err.message, true); }
+      return;
+    }
+    if (c.dataset.decur) { dlDraft.cur = c.dataset.decur; return renderDealers(); }
+    if (c.dataset.demethod) { dlDraft.method = c.dataset.demethod; return renderDealers(); }
+    if (c.dataset.dledit) {
+      const e = dealers.entries.find((x) => x.id === c.dataset.dledit);
+      if (e) { dlDraft = { id: e.id, kind: e.kind, cur: e.cur, method: e.method || 'naqd', date: e.date, amount: Number(e.amount), note: e.note || '' }; renderDealers(); $('dlEntryForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      return;
+    }
+    if (c.dataset.dldel) {
+      const id = c.dataset.dldel;
+      if (dlDelAsk !== id) { dlDelAsk = id; return renderDealers(); }
+      dlDelAsk = null;
+      try { await api('dealerEntryDelete', { id }); haptic('success'); await load(true); } catch (err) { alert(err.message); }
+      return;
+    }
+    if (c.dataset.dlphoto) {
+      const id = c.dataset.dlphoto;
+      dlPhotos[id] = { loading: true }; renderDealers();
+      try { dlPhotos[id] = await api('dealerPhoto', { id }); } catch (err) { dlPhotos[id] = null; alert(err.message || 'Yuklanmadi'); }
+      renderDealers();
+    }
+  });
+  const delAsked = new WeakSet();
+  function confirmDel(b) { if (delAsked.has(b)) return true; delAsked.add(b); b.textContent = 'Rostdan o\'chirilsinmi?'; return false; }
+  pane.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; if (btn) btn.disabled = true;
+    try {
+      if (ev.target.id === 'dlDealerForm') {
+        const r = await api('dealerSave', { dealer: dlDealerDraft });
+        if (!dlDealerDraft.id) dlSel = r.id;
+        dlDealerDraft = null;
+      } else if (ev.target.id === 'dlEntryForm') {
+        await api('dealerEntrySave', { entry: Object.assign({ dealer: dlSel }, dlDraft) });
+        dlDraft = null;
+      }
+      haptic('success'); await load(true);
+    } catch (err) { msg(ev.target.id === 'dlDealerForm' ? 'dlDealerMsg' : 'dlEntryMsg', err.message, true); haptic('error'); }
+    finally { if (btn) btn.disabled = false; }
+  });
+
   resetShip(); resetPay(); render(); load();
   // Refresh when the app comes back to the foreground and every 30 s, so the bot's new posts show up.
   // Not while a warehouse move is being edited: redrawing would drop the field being typed in.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !skDraft) load(true); });
-  setInterval(() => { if (!document.hidden && !skDraft) load(true); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !skDraft && !dlDraft && !dlDealerDraft) load(true); });
+  setInterval(() => { if (!document.hidden && !skDraft && !dlDraft && !dlDealerDraft) load(true); }, 30000);
 })();
