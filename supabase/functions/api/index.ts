@@ -252,11 +252,14 @@ Deno.serve(async (req) => {
         if (!dealers.some((d) => d.id === e.dealer)) return json({ error: "invalid", message: "Diller topilmadi." }, 400);
         if (!isDate(e.date)) return json({ error: "invalid", message: "Sana noto'g'ri." }, 400);
         if (!["opening", "shipment", "payment", "adjust"].includes(e.kind)) return json({ error: "invalid", message: "Turi noto'g'ri." }, 400);
-        const amount = Math.round(num(e.amount) * 100) / 100;
-        if (!amount && e.kind !== "opening") return json({ error: "invalid", message: "Summani yozing." }, 400);
+        const method = e.kind === "payment" ? (e.method === "perechisleniya" ? "perechisleniya" : "naqd") : null;
+        // A bank transfer in so'm off a dollar balance: amount = so'm ÷ kurs; no kurs yet = waiting (0).
+        const sumUzs = method === "perechisleniya" && e.cur !== "uzs" && num(e.sum_uzs) > 0 ? num(e.sum_uzs) : null;
+        const rate = sumUzs && num(e.rate) > 0 ? num(e.rate) : null;
+        const amount = sumUzs ? (rate ? Math.round((sumUzs / rate) * 100) / 100 : 0) : Math.round(num(e.amount) * 100) / 100;
+        if (!amount && e.kind !== "opening" && !sumUzs) return json({ error: "invalid", message: "Summani yozing." }, 400);
         const row: Record<string, unknown> = {
-          dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : "usd", kind: e.kind,
-          method: e.kind === "payment" ? (e.method === "perechisleniya" ? "perechisleniya" : "naqd") : null,
+          dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : "usd", kind: e.kind, method, sum_uzs: sumUzs, rate,
           date: e.date, amount, note: String(e.note ?? "").slice(0, 500), doubt: null, updated_at: new Date().toISOString(),
         };
         if (typeof e.id === "string" && e.id) {
@@ -264,7 +267,7 @@ Deno.serve(async (req) => {
           if (!old) return json({ error: "invalid", message: "Yozuv topilmadi." }, 404);
           // The previous version is kept, so a wrong correction can be traced back.
           const original = { ...(old.original || {}), editedInAppAt: Date.now(),
-            appHistory: [...((old.original || {}).appHistory || []), { at: Date.now(), dealer: old.dealer, cur: old.cur, kind: old.kind, date: old.date, amount: Number(old.amount) }].slice(-20) };
+            appHistory: [...((old.original || {}).appHistory || []), { at: Date.now(), dealer: old.dealer, cur: old.cur, kind: old.kind, date: old.date, amount: Number(old.amount), sum_uzs: old.sum_uzs, rate: old.rate }].slice(-20) };
           await rest(`dealer_entries?id=eq.${encodeURIComponent(e.id)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...row, original }) });
           return json({ ok: true, id: e.id });
         }
