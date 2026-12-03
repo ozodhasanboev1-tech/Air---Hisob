@@ -7,7 +7,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Unbounded:wght@500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=20261203">
+<link rel="stylesheet" href="style.css?v=20261203b">
 </head>
 <body>
 <div class="wrap">
@@ -45,6 +45,36 @@
     <div class="panel">
       <div class="ledger-head"><h2>Harakatlar</h2><span class="acts ownonly"><button type="button" class="ghost" id="skEditOpen">Ostatkani tahrirlash</button><button type="button" class="ghost" id="skAdj">± Sonini tuzatish</button><button type="button" class="ghost" id="skAdd">+ Harakat</button></span></div>
       <div id="skMoves" class="cards"></div>
+    </div>
+  </section>
+
+  <section class="dl" id="dealersPane" aria-label="Dillerlar" hidden>
+    <div class="balance skl dlsum">
+      <div class="main"><div class="k">Dillerlarning bizga qarzi, dollar</div><div class="v num debt" id="dlUsd">0</div><div class="hint" id="dlHint"></div></div>
+      <div class="main"><div class="k">Dillerlarning bizga qarzi, so'm (SA, LEAF)</div><div class="v num debt" id="dlUzs">0</div></div>
+    </div>
+    <div class="panel" id="dlListPanel">
+      <div class="ledger-head"><h2>Dillerlar</h2><span class="acts ownonly"><button type="button" class="ghost" id="dlAdd">+ Diller</button></span></div>
+      <input type="search" id="dlSearch" placeholder="Qidirish: ism yoki viloyat" aria-label="Diller qidirish">
+      <div id="dlForm"></div>
+      <div class="tblwrap">
+        <table>
+          <thead><tr><th>Diller</th><th class="r">Qoldiq $</th><th class="r">Qoldiq so'm</th></tr></thead>
+          <tbody id="dlRows"></tbody>
+        </table>
+      </div>
+      <p class="example">Musbat son: diller bizga qarz. Minus: diller ortiqcha to'lagan. Bot Muhammad va Abdurahim akaning kassa xabarlarini, Izzat akaning nakladnoy va daftar rasmlarini o'zi yozadi.</p>
+    </div>
+    <div class="panel" id="dlOne" hidden>
+      <div class="ledger-head"><button type="button" class="ghost" id="dlBack">← Hamma dillerlar</button><span class="acts ownonly"><button type="button" class="ghost" id="dlEditDealer">Dillerni tahrirlash</button></span></div>
+      <div id="dlHead"></div>
+      <div class="acts ownonly dlbtns">
+        <button type="button" data-dlnew="shipment">+ Yuk</button>
+        <button type="button" data-dlnew="payment">+ To'lov</button>
+        <button type="button" data-dlnew="adjust">± Tuzatish</button>
+        <button type="button" data-dlnew="opening">Ostatka</button>
+      </div>
+      <div id="dlMoves" class="cards"></div>
     </div>
   </section>
 
@@ -193,7 +223,7 @@
     </div>
   </section>
 </div>
-<script src="config.js?v=20261203"></script>
-<script src="app.js?v=20261203"></script>
+<script src="config.js?v=20261203b"></script>
+<script src="app.js?v=20261203b"></script>
 </body>
 </html>

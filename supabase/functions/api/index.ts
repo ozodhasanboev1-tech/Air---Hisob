@@ -4,13 +4,14 @@
 // and only at the firms listed for them.
 
 import {
-  deleteEntry, Entry, Firm, getMeta, listEntries, listFirms, photoUrl, rest, rowToEntry, shipmentTotals, updateFirm, upsertEntry,
+  deleteEntry, Entry, Firm, getMeta, listEntries, listFirms, photoUrl, rest, rowToEntry, shipmentTotals, slugify, updateFirm, upsertEntry,
 } from "../_shared/db.ts";
 import { verifyInitData } from "../_shared/telegram.ts";
 import { hasOcrKey, readListPhoto } from "../_shared/ocr.ts";
 import { norm } from "../_shared/parse.ts";
+import { listDealerEntries, listDealers } from "../_shared/dealers.ts";
 
-const VIEW_ACTIONS = ["load", "original", "stockPhoto"];
+const VIEW_ACTIONS = ["load", "original", "stockPhoto", "dealerPhoto"];
 const OWNER_IDS = (Deno.env.get("OWNER_IDS") || "6158024788").split(",").map((s) => Number(s.trim()));
 
 const CORS = {
@@ -90,7 +91,9 @@ Deno.serve(async (req) => {
           id: f.id, name: f.name, skus: f.skus || {},
           docs: stock.filter((d: any) => d.firm === f.id).map((d: any) => ({ ...d, createdAt: Number(d.created_at), created_at: undefined })),
         }));
-        return json({ sklad, entries, firms: firms.filter((f) => f.kind !== "sklad").map((f) => ({ id: f.id, name: f.name, prices: f.prices || {}, discountPct: Number(f.discount_pct) || 0, linked: !!f.chat_id, unit: f.unit || null })), ocr: hasOcrKey(), telegram: { lastRun: telegram.lastRun, lastError: telegram.lastError, lastShipmentAt: telegram.lastShipmentAt }, user: { id: user.id, first_name: user.first_name, role: owner ? "owner" : "viewer" } });
+        // Dealers (dillerlar): their own tab; a viewer sees it only with "dillerlar" in their list.
+        const dealers = sees("dillerlar") ? { list: await listDealers(), entries: await listDealerEntries() } : null;
+        return json({ dealers, sklad, entries, firms: firms.filter((f) => f.kind !== "sklad").map((f) => ({ id: f.id, name: f.name, prices: f.prices || {}, discountPct: Number(f.discount_pct) || 0, linked: !!f.chat_id, unit: f.unit || null })), ocr: hasOcrKey(), telegram: { lastRun: telegram.lastRun, lastError: telegram.lastError, lastShipmentAt: telegram.lastShipmentAt }, user: { id: user.id, first_name: user.first_name, role: owner ? "owner" : "viewer" } });
       }
       case "save": {
         const e = cleanEntry(body.entry, await listFirms());
@@ -214,6 +217,75 @@ Deno.serve(async (req) => {
           console.error(err);
           return json({ error: "ocr", message: `Rasmni o'qib bo'lmadi: ${String(err).slice(0, 200)}` }, 502);
         }
+      }
+      case "dealerSave": {
+        // Add a dealer or change its name, region, phone and the other spellings the bot matches.
+        const d = body.dealer || {};
+        const name = String(d.name || "").replace(/\s+/g, " ").trim().slice(0, 100);
+        if (!name) return json({ error: "invalid", message: "Diller ismini yozing." }, 400);
+        const fields = {
+          name, region: String(d.region || "").trim().slice(0, 100), phone: String(d.phone || "").trim().slice(0, 60),
+          aliases: (Array.isArray(d.aliases) ? d.aliases : String(d.aliases || "").split(","))
+            .map((a: unknown) => String(a).replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 20),
+        };
+        if (d.id) {
+          const rows = await rest(`dealers?id=eq.${encodeURIComponent(d.id)}`, { method: "PATCH", body: JSON.stringify(fields) });
+          if (!rows.length) return json({ error: "invalid", message: "Diller topilmadi." }, 404);
+          return json({ ok: true, id: d.id });
+        }
+        const all = await listDealers();
+        let id = slugify(name);
+        while (all.some((x) => x.id === id)) id += "-2";
+        await rest("dealers", { method: "POST", body: JSON.stringify({ id, ...fields, sort: all.length }) });
+        return json({ ok: true, id });
+      }
+      case "dealerDelete": {
+        if (typeof body.id !== "string" || !body.id) return json({ error: "invalid" }, 400);
+        const used = await rest(`dealer_entries?dealer=eq.${encodeURIComponent(body.id)}&select=id&limit=1`);
+        if (used.length) return json({ error: "invalid", message: "Bu dillerning yozuvlari bor. Avval ularni o'chiring yoki boshqa dillerga o'tkazing." }, 400);
+        await rest(`dealers?id=eq.${encodeURIComponent(body.id)}`, { method: "DELETE" });
+        return json({ ok: true });
+      }
+      case "dealerEntrySave": {
+        const e = body.entry || {};
+        const dealers = await listDealers();
+        if (!dealers.some((d) => d.id === e.dealer)) return json({ error: "invalid", message: "Diller topilmadi." }, 400);
+        if (!isDate(e.date)) return json({ error: "invalid", message: "Sana noto'g'ri." }, 400);
+        if (!["opening", "shipment", "payment", "adjust"].includes(e.kind)) return json({ error: "invalid", message: "Turi noto'g'ri." }, 400);
+        const amount = Math.round(num(e.amount) * 100) / 100;
+        if (!amount && e.kind !== "opening") return json({ error: "invalid", message: "Summani yozing." }, 400);
+        const row: Record<string, unknown> = {
+          dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : "usd", kind: e.kind,
+          method: e.kind === "payment" ? (e.method === "perechisleniya" ? "perechisleniya" : "naqd") : null,
+          date: e.date, amount, note: String(e.note ?? "").slice(0, 500), doubt: null, updated_at: new Date().toISOString(),
+        };
+        if (typeof e.id === "string" && e.id) {
+          const [old] = await rest(`dealer_entries?id=eq.${encodeURIComponent(e.id)}&select=*`);
+          if (!old) return json({ error: "invalid", message: "Yozuv topilmadi." }, 404);
+          // The previous version is kept, so a wrong correction can be traced back.
+          const original = { ...(old.original || {}), editedInAppAt: Date.now(),
+            appHistory: [...((old.original || {}).appHistory || []), { at: Date.now(), dealer: old.dealer, cur: old.cur, kind: old.kind, date: old.date, amount: Number(old.amount) }].slice(-20) };
+          await rest(`dealer_entries?id=eq.${encodeURIComponent(e.id)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...row, original }) });
+          return json({ ok: true, id: e.id });
+        }
+        const id = `app-${crypto.randomUUID()}`;
+        await rest("dealer_entries", {
+          method: "POST", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ id, ...row, items: [], source: "app", sender: user.first_name || "", original: { from: user.first_name || "", at: Date.now() }, created_at: Date.now() }),
+        });
+        return json({ ok: true, id });
+      }
+      case "dealerEntryDelete": {
+        if (typeof body.id !== "string" || !body.id) return json({ error: "invalid" }, 400);
+        await rest(`dealer_entries?id=eq.${encodeURIComponent(body.id)}`, { method: "DELETE" });
+        return json({ ok: true });
+      }
+      case "dealerPhoto": {
+        if (typeof body.id !== "string" || !body.id || !sees("dillerlar")) return json({ error: "invalid" }, 400);
+        const [row] = await rest(`dealer_entries?id=eq.${encodeURIComponent(body.id)}&select=original`);
+        const path = row?.original?.photo;
+        if (!path) return json({ error: "none", message: "Rasm saqlanmagan." }, 404);
+        return json({ ok: true, photo: await photoUrl(path) });
       }
       default:
         return json({ error: "action" }, 400);
