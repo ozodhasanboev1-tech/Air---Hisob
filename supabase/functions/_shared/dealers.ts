@@ -17,6 +17,7 @@ export type DealerEntry = {
   method?: "naqd" | "perechisleniya" | null; date: string; amount: number;
   items?: { name: string; qty: number; price: number; sum?: number }[]; note?: string; doubt?: string | null;
   source?: string; sender?: string | null; original?: any; created_at?: number;
+  sum_uzs?: number | null; rate?: number | null; firm?: string;
 };
 
 // ---------- storage ----------
@@ -26,7 +27,8 @@ export async function listDealers(): Promise<Dealer[]> {
 export async function listDealerEntries(dealer?: string): Promise<DealerEntry[]> {
   const f = dealer ? `dealer=eq.${encodeURIComponent(dealer)}&` : "";
   const rows = await rest(`dealer_entries?${f}select=*&order=date.asc,created_at.asc`);
-  return rows.map((r: any) => ({ ...r, amount: Number(r.amount) || 0, created_at: Number(r.created_at) }));
+  return rows.map((r: any) => ({ ...r, amount: Number(r.amount) || 0, created_at: Number(r.created_at),
+    sum_uzs: r.sum_uzs == null ? null : Number(r.sum_uzs), rate: r.rate == null ? null : Number(r.rate) }));
 }
 export async function upsertDealerEntry(e: DealerEntry) {
   return await rest("dealer_entries?on_conflict=id", {
@@ -155,6 +157,41 @@ export function parseKassa(text: string): Kassa | null {
   const markM = after.match(UZS_MARK_RE);
   const cur: Cur = USD_MARK_RE.test(after) ? "usd" : markM || amount >= 100000 ? "uzs" : "usd";
   return { date, name: before, amount, cur, mark: markM ? markM[2] : "" };
+}
+
+// ---------- bank prixod and kurs ----------
+const MON: Record<string, number> = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+export type Prixod = { date: string | null; sum: number; firm: string; payer: string; bankPayer: string };
+// "Prixod: 30-NOV-26 -> 2020…001 -> 27 000 000.00, Ost : 182 558 260.89 -> "NAFIS DUR" MCHJ (…) ;
+//  Доктор-Фреш га тушди
+//  Сирдарё Абийир Ака дан"
+export function parsePrixod(text: string): Prixod | null {
+  const m = text.match(/prixod\s*:?\s*(\d{1,2})-([A-Za-z]{3})-(\d{2,4})\s*->\s*[^>]*->\s*([\d\s ]+(?:[.,]\d{1,2})?)/i);
+  if (!m) return null;
+  const mo = MON[m[2].toUpperCase()];
+  const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  const date = mo ? `${y}-${String(mo).padStart(2, "0")}-${String(Number(m[1])).padStart(2, "0")}` : null;
+  const sum = Number(m[4].replace(/[\s ]/g, "").replace(",", "."));
+  if (!sum) return null;
+  const bankPayer = (text.slice(m.index! + m[0].length).match(/->\s*([^\n;]*)/)?.[1] || "").trim().slice(0, 200);
+  // Who it came from is written under the bank text, after «… га тушди».
+  const tail = text.replace(/^[\s\S]*?prixod[^\n]*(\n[^\n]*?;)?/i, "");
+  const t = tail.match(/([^\n]*?)\s*(?:га|ga)\s+(?:тушди|tushdi)\s*([\s\S]*)$/i);
+  const firm = (t?.[1] || "").trim();
+  const payer = (t ? t[2] : "").replace(/\s+/g, " ").replace(/\s*(дан|dan)\s*[.!]?$/i, "").trim();
+  return { date, sum, firm, payer, bankPayer };
+}
+
+// "27.11.26 Курс. 12040", "Курс 12030", "kechagi kunga kurs 12 500" → {date | "yesterday" | null, rate}
+export type Kurs = { date: string | null; yesterday: boolean; rate: number };
+export function parseKurs(text: string): Kurs | null {
+  if (!/(курс|kurs)/i.test(text) || /prixod|kass?a|касс?а/i.test(text)) return null;
+  const date = parseDate(text);
+  const rest = text.replace(DATE_RE, " ").replace(/(курс|kurs)/gi, " ");
+  const nums = [...rest.matchAll(/\d[\d\s.,]*/g)].map((x) => parseAmount(x[0].trim().replace(/[.,]$/, ""))).filter((v): v is number => v != null);
+  const rate = nums.find((v) => v >= 5000 && v <= 50000);
+  if (!rate) return null;
+  return { date, yesterday: !date && /(кеча|kecha)/i.test(text), rate };
 }
 
 // ---------- photos ----------

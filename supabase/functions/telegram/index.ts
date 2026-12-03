@@ -16,7 +16,7 @@ import { canonical, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf
 import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment } from "../_shared/parse.ts";
 import {
   balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
-  readDealerPhoto, upsertDealerEntry,
+  parseKurs, parsePrixod, readDealerPhoto, upsertDealerEntry,
 } from "../_shared/dealers.ts";
 
 const SECRET = Deno.env.get("TG_WEBHOOK_SECRET") || "";
@@ -1023,8 +1023,11 @@ async function dealersPost(msg: any, cfg: any, edited: boolean) {
     if (edited) return void await notifyOwners(`✏️ Dillerlar: ${who(from)} ${when(msg.date)} dagi rasmni o'zgartirdi. Rasm qayta o'qilmadi, kerak bo'lsa ilovada tuzating.`);
     return void await background(oneAtATime(() => dealerPhoto(msg)));
   }
-  const text = (msg.text || "").trim();
-  if (!text || !is(cfg.kassa)) return;
+  const text = (msg.text || msg.caption || "").trim();
+  if (!text) return;
+  if (/prixod/i.test(text)) return void await dealerPrixod(msg, text, edited);
+  if (!is(cfg.kassa)) return;
+  if (parseKurs(text)) return void await dealerKurs(msg, text, edited);
   const id = docId(msg.chat.id, msg.message_id);
   const [old] = await rest(`dealer_entries?id=eq.${id}&select=*`);
   const k = parseKassa(text);
@@ -1050,9 +1053,85 @@ async function dealersPost(msg: any, cfg: any, edited: boolean) {
   const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, k.cur);
   if (edited && old) {
     await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, k.cur)}. Qoldiq: ${money(bal, k.cur)}.`);
-  } else if (doubt) {
-    await notifyOwners(`💵 Dillerlar: ${who(from)} kassasi ${money(k.amount, k.cur)} — ${doubt}. Qoldiq: ${money(bal, k.cur)}.\nNoto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating.`);
+  } else if (!old) {
+    await notifyOwners(`💵 Dillerlar, kassa: ${dealer.name} − ${money(k.amount, k.cur)} (${who(from)}).${doubt ? `\n⚠️ ${doubt}.` : ""}\nQoldiq: ${money(bal, k.cur)}.${doubt ? "\nNoto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating." : ""}`);
   }
+}
+
+// ---- bank transfers: Izzat aka's «Prixod» (so'm) waits for Abdurahim's kurs of that day ----
+const roundUsd = (v: number) => Math.round(v * 100) / 100;
+async function dealerRates(): Promise<Record<string, number>> {
+  return (await getMeta("dealerRates").catch(() => null)) || {};
+}
+const fmtDay = (iso: string) => iso.split("-").reverse().join(".");
+
+async function dealerPrixod(msg: any, text: string, edited: boolean) {
+  const id = docId(msg.chat.id, msg.message_id);
+  const [old] = await rest(`dealer_entries?id=eq.${id}&select=*`);
+  const p = parsePrixod(text);
+  if (!p) {
+    if (old) {
+      await deleteDealerEntries(id);
+      await notifyOwners(`✏️ Dillerlar: prixod xabari o'zgartirildi va endi o'qilmayapti. Oldingi yozuv (${old.dealer}, ${fmt(Number(old.sum_uzs))} so'm) o'chirildi.`);
+    } else {
+      await notifyOwners(`❓ Dillerlar: Prixod xabarini o'qiy olmadim:\n«${text.slice(0, 400)}»\nKerak bo'lsa ilovada qo'lda kiriting.`);
+    }
+    return;
+  }
+  const dealers = await listDealers();
+  const payer = p.payer || "Noma'lum (prixod)";
+  const { dealer, isNew, sure } = await dealerFor(payer, dealers);
+  const date = p.date || tashkentDate(msg.date);
+  const rate = (await dealerRates())[date] || null;
+  const amount = rate ? roundUsd(p.sum / rate) : 0;
+  const doubt = !p.payer ? "kimdan tushgani yozilmagan" : isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${p.payer}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
+  const prev = old?.original;
+  const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
+  await upsertDealerEntry({
+    id, dealer: dealer.id, cur: "usd", kind: "payment", method: "perechisleniya", date, amount, sum_uzs: p.sum, rate, firm: p.firm,
+    note: [`Prixod ${p.firm}`.trim(), p.bankPayer].filter(Boolean).join(" · ").slice(0, 300), doubt, source: "telegram", sender: who(msg.from || {}),
+    original: { text, from: who(msg.from || {}), at: msg.date * 1000, ...(rate ? { autoRate: true } : {}),
+      ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
+    created_at: old?.created_at ?? msg.date * 1000,
+  });
+  await react(msg);
+  const head = `🏦 Dillerlar, perechisleniya${edited && old ? " (o'zgartirildi)" : ""}: ${dealer.name}, ${fmt(p.sum)} so'm${p.firm ? ` → ${p.firm}` : ""}, ${fmtDay(date)}.`;
+  const warn = doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada tuzating.` : "";
+  if (rate) {
+    const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, "usd");
+    await notifyOwners(`${head}\nKurs ${fmt(rate)} → − ${money(amount, "usd")}. Qoldiq: ${money(bal, "usd")}.${warn}`);
+  } else {
+    await notifyOwners(`${head}\n${fmtDay(date)} kursi hali yo'q, kurs kelganda dollarga o'girib ayiraman.${warn}`);
+  }
+}
+
+async function dealerKurs(msg: any, text: string, edited: boolean) {
+  const k = parseKurs(text)!;
+  const today = tashkentDate(msg.date);
+  const date = k.date || (k.yesterday ? new Date(Date.parse(today + "T00:00:00Z") - 86400000).toISOString().slice(0, 10) : today);
+  const rates = await dealerRates();
+  const was = rates[date];
+  rates[date] = k.rate;
+  await setMeta("dealerRates", rates);
+  await react(msg);
+  // Transfers of that day still waiting, plus ones converted earlier by the bot (if the kurs was corrected).
+  const rows: any[] = await rest(`dealer_entries?method=eq.perechisleniya&date=eq.${date}&sum_uzs=not.is.null&select=*`);
+  const todo = rows.filter((r) => r.rate == null || (r.original?.autoRate && !r.original?.editedInAppAt && Number(r.rate) !== k.rate));
+  const lines: string[] = [];
+  const dealers = await listDealers();
+  for (const r of todo) {
+    const amount = roundUsd(Number(r.sum_uzs) / k.rate);
+    await rest(`dealer_entries?id=eq.${encodeURIComponent(r.id)}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ rate: k.rate, amount, original: { ...(r.original || {}), autoRate: true }, updated_at: new Date().toISOString() }),
+    });
+    const bal = balanceOf(await listDealerEntries(r.dealer), r.dealer, "usd");
+    const name = dealers.find((d) => d.id === r.dealer)?.name || r.dealer;
+    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = − ${money(amount, "usd")} (qoldiq ${money(bal, "usd")})`);
+  }
+  if (!lines.length && !(edited || was)) return;
+  const head = was && was !== k.rate ? `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(was)} → ${fmt(k.rate)} ga o'zgardi.` : `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(k.rate)}.`;
+  await notifyOwners(lines.length ? `${head}\nPerechisleniyalar dollarga o'girildi:\n${lines.join("\n")}` : `${head} Shu kunga kutayotgan perechisleniya yo'q.`);
 }
 
 async function dealerPhoto(msg: any) {

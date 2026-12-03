@@ -754,7 +754,7 @@
     const rows = dealers.list.filter((d) => !q || norm([d.name, d.region, ...(d.aliases || [])].join(' ')).includes(q))
       .map((d) => ({ d, usd: dlBalance(d.id, 'usd'), uzs: dlBalance(d.id, 'uzs') }))
       .sort((a, b) => (Math.abs(b.usd) + Math.abs(b.uzs) / 12000) - (Math.abs(a.usd) + Math.abs(a.uzs) / 12000) || a.d.name.localeCompare(b.d.name));
-    const doubts = new Set(dealers.entries.filter((e) => e.doubt).map((e) => e.dealer));
+    const doubts = new Set(dealers.entries.filter((e) => e.doubt || (e.sum_uzs != null && !e.rate)).map((e) => e.dealer));
     $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(uzs)}</tr>`).join('')
       : `<tr><td colspan="3" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
   }
@@ -780,6 +780,8 @@
       const ph = dlPhotos[e.id];
       return `<div class="card${inOp || stale ? ' muted' : ''}">
         <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(e.date)}</span><span class="amt num ${e.kind === 'payment' ? 'minus' : e.kind === 'shipment' ? 'plus' : ''}">${sign}${fmt(amt)} <span class="cur">${CUR[e.cur]}</span></span></div>
+        ${e.sum_uzs != null ? `<div class="desc num">${fmt(e.sum_uzs)} so'm ${e.rate ? `÷ kurs ${fmt(e.rate)}` : ''}</div>` : ''}
+        ${e.sum_uzs != null && !e.rate ? '<span class="warn">⏳ Kurs kutilmoqda: Abdurahim shu kunning kursini yozgach dollarga o\'giriladi (yoki kursni o\'zingiz yozing)</span>' : ''}
         <div class="desc">${esc(e.note || '')}<small>${esc([o.from || e.sender, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
         ${(e.items || []).length ? `<details><summary class="example">${e.items.length} ta tovar</summary><ul>${e.items.map((i) => `<li>${esc(i.name)} — <span class="num">${fmt(i.qty)} × ${fmt(i.price)} = ${fmt(i.sum || i.qty * i.price)}</span></li>`).join('')}</ul></details>` : ''}
         ${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}
@@ -805,17 +807,27 @@
     </form>`;
   }
   const DL_KIND_OPTS = [['shipment', 'Yuk (+)'], ['payment', 'To\'lov (−)'], ['adjust', 'Tuzatish (+ / −)'], ['opening', 'Ostatka']];
+  function dlConvText(e) {
+    if (!e.sum_uzs) return 'So\'mda tushgan bo\'lsa so\'m summasi va kursni yozing, dollar o\'zi hisoblanadi. Yoki pastda dollarni yozing.';
+    return e.rate ? `= ${fmt(Math.round(e.sum_uzs / e.rate * 100) / 100)} $ ayiriladi` : 'Kurs yozilmasa, kurs kutilmoqda deb turadi (0 $).';
+  }
   function dlEntryFormHtml() {
     const e = dlDraft;
     return `<form class="card" id="dlEntryForm">
       <div class="editing"><span>${e.id ? 'Yozuvni tahrirlash' : 'Yangi yozuv'}</span><button type="button" class="ghost" data-dlf="cancel">Bekor qilish</button></div>
+      <label>Diller<select data-de="dealer">${dealers.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map((d) => `<option value="${esc(d.id)}"${(e.dealer || dlSel) === d.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
       <div class="row">
         <label>Turi<select data-de="kind">${DL_KIND_OPTS.map(([v, l]) => `<option value="${v}"${e.kind === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Sana<input type="date" data-de="date" value="${esc(e.date)}"></label>
       </div>
       <div class="seg" role="group" aria-label="Valyuta"><button type="button" data-decur="usd" aria-pressed="${e.cur === 'usd'}">Dollar ($)</button><button type="button" data-decur="uzs" aria-pressed="${e.cur === 'uzs'}">So'm (SA, LEAF)</button></div>
       ${e.kind === 'payment' ? `<div class="seg" role="group" aria-label="To'lov turi"><button type="button" data-demethod="naqd" aria-pressed="${e.method !== 'perechisleniya'}">Naqd (kassa)</button><button type="button" data-demethod="perechisleniya" aria-pressed="${e.method === 'perechisleniya'}">Perechisleniya</button></div>` : ''}
-      <label>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
+      ${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur === 'usd' ? `<div class="row">
+        <label>So'm summasi<input data-de="sum_uzs" inputmode="decimal" value="${e.sum_uzs ? fmt(e.sum_uzs) : ''}" placeholder="27 000 000"></label>
+        <label>Kurs<input data-de="rate" inputmode="decimal" value="${e.rate ? fmt(e.rate) : ''}" placeholder="12 040"></label>
+      </div>
+      <p class="example" id="dlConv">${dlConvText(e)}</p>` : ''}
+      <label${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur === 'usd' && e.sum_uzs ? ' hidden' : ''}>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
       ${e.kind === 'opening' ? '<p class="example">Ostatka sanasi va undan oldingi yozuvlar qoldiqqa qayta qo\'shilmaydi.</p>' : ''}
       <label>Izoh<input data-de="note" value="${esc(e.note || '')}" placeholder="nima uchun, kim orqali…"></label>
       <div class="row" style="justify-content:flex-end"><span class="msg" id="dlEntryMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
@@ -830,7 +842,7 @@
     const b = ev.target.closest('button[data-dlnew]'); if (!b) return;
     const own = dealers.entries.filter((e) => e.dealer === dlSel);
     const cur = (own[own.length - 1] || {}).cur || 'usd';
-    dlDraft = { id: null, kind: b.dataset.dlnew, cur, method: 'naqd', date: today(), amount: 0, note: '' };
+    dlDraft = { id: null, dealer: dlSel, kind: b.dataset.dlnew, cur, method: 'naqd', date: today(), amount: 0, note: '' };
     dlDelAsk = null; renderDealers();
   });
   const pane = $('dealersPane');
@@ -838,8 +850,9 @@
     const t = ev.target;
     if (t.dataset.dd && dlDealerDraft) dlDealerDraft[t.dataset.dd] = t.dataset.dd === 'aliases' ? t.value.split(',') : t.value;
     if (t.dataset.de && dlDraft) {
-      dlDraft[t.dataset.de] = t.dataset.de === 'amount' ? parseNum(t.value) : t.value;
+      dlDraft[t.dataset.de] = ['amount', 'sum_uzs', 'rate'].includes(t.dataset.de) ? parseNum(t.value) : t.value;
       if (t.dataset.de === 'kind') renderDealers();
+      if (t.dataset.de === 'sum_uzs' || t.dataset.de === 'rate') { const c = $('dlConv'); if (c) c.textContent = dlConvText(dlDraft); }
     }
   });
   pane.addEventListener('click', async (ev) => {
@@ -856,7 +869,7 @@
     if (c.dataset.demethod) { dlDraft.method = c.dataset.demethod; return renderDealers(); }
     if (c.dataset.dledit) {
       const e = dealers.entries.find((x) => x.id === c.dataset.dledit);
-      if (e) { dlDraft = { id: e.id, kind: e.kind, cur: e.cur, method: e.method || 'naqd', date: e.date, amount: Number(e.amount), note: e.note || '' }; renderDealers(); $('dlEntryForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      if (e) { dlDraft = { id: e.id, dealer: e.dealer, kind: e.kind, cur: e.cur, method: e.method || 'naqd', date: e.date, amount: Number(e.amount), sum_uzs: e.sum_uzs, rate: e.rate, note: e.note || '' }; renderDealers(); $('dlEntryForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
       return;
     }
     if (c.dataset.dldel) {
@@ -884,8 +897,10 @@
         if (!dlDealerDraft.id) dlSel = r.id;
         dlDealerDraft = null;
       } else if (ev.target.id === 'dlEntryForm') {
-        await api('dealerEntrySave', { entry: Object.assign({ dealer: dlSel }, dlDraft) });
+        const to = dlDraft.dealer || dlSel;
+        await api('dealerEntrySave', { entry: Object.assign({}, dlDraft, { dealer: to }) });
         dlDraft = null;
+        if (to !== dlSel) dlSel = to;  // moved to another dealer: follow it
       }
       haptic('success'); await load(true);
     } catch (err) { msg(ev.target.id === 'dlDealerForm' ? 'dlDealerMsg' : 'dlEntryMsg', err.message, true); haptic('error'); }
