@@ -10,7 +10,7 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { rest } from "./db.ts";
 
-export type Cur = "usd" | "uzs";
+export type Cur = "usd" | "uzs" | "tim"; // tim = Timson goods, dollars, kept apart
 export type Dealer = { id: string; name: string; region: string; phone: string; aliases: string[]; sort: number };
 export type DealerEntry = {
   id: string; dealer: string; cur: Cur; kind: "opening" | "shipment" | "payment" | "adjust";
@@ -140,6 +140,7 @@ export function parseDate(s: string): string | null {
 }
 const KASSA_RE = /(kass?a|касс?а)/i;
 const UZS_MARK_RE = /(^|[^\p{L}])(şa|sa|s\.a|ша|са|leaf|лиф|лиеф|so'?m|сўм|сум|сом)(?![\p{L}])/iu;
+export const TIMSON_RE = /(timson|тимсон|timsan|тимсан)/i;
 const USD_MARK_RE = /(\$|dollar|доллар|usd)/i;
 
 export type Kassa = { date: string | null; name: string; amount: number; cur: Cur; mark: string };
@@ -149,13 +150,14 @@ export function parseKassa(text: string): Kassa | null {
   const date = parseDate(text);
   const flat = text.replace(/\s+/g, " ").trim();
   const k = flat.search(KASSA_RE);
-  const before = flat.slice(0, k).replace(DATE_RE, " ").replace(/[.,:;]+/g, " ").trim();
+  const before = flat.slice(0, k).replace(DATE_RE, " ").replace(TIMSON_RE, " ").replace(/\([^)]*\)/g, " ").replace(/[.,:;]+/g, " ").trim();
   const after = flat.slice(k).replace(KASSA_RE, " ");
   const nums = [...after.matchAll(/\d[\d\s.,]*/g)].map((m) => m[0].trim().replace(/[.,]$/, ""));
   const amount = nums.length ? parseAmount(nums[nums.length - 1]) : null;
-  if (!before || !amount) return null;
+  if (before.replace(/[^\p{L}]/gu, "").length < 2 || !amount) return null;
   const markM = after.match(UZS_MARK_RE);
-  const cur: Cur = USD_MARK_RE.test(after) ? "usd" : markM || amount >= 100000 ? "uzs" : "usd";
+  const somish = !USD_MARK_RE.test(after) && (!!markM || amount >= 100000);
+  const cur: Cur = somish ? "uzs" : TIMSON_RE.test(flat) ? "tim" : "usd";
   return { date, name: before, amount, cur, mark: markM ? markM[2] : "" };
 }
 
@@ -214,7 +216,7 @@ const PHOTO_SCHEMA = {
         properties: {
           date: { type: ["string", "null"], description: "YYYY-MM-DD" },
           dealer: { type: "string" },
-          cur: { type: "string", enum: ["usd", "uzs"] },
+          cur: { type: "string", enum: ["usd", "uzs", "tim"] },
           total: { type: "number", description: "final amount the dealer owes for this shipment, after any discount" },
           items: {
             type: "array",
@@ -230,7 +232,7 @@ const PHOTO_SCHEMA = {
     ledger: {
       type: ["object", "null"], additionalProperties: false, required: ["cur", "balance", "lastDate", "unsure"],
       properties: {
-        cur: { type: "string", enum: ["usd", "uzs"] },
+        cur: { type: "string", enum: ["usd", "uzs", "tim"] },
         balance: { type: "number", description: "the last running balance on the page; negative if written with a minus (dealer overpaid)" },
         lastDate: { type: ["string", "null"], description: "YYYY-MM-DD of the last dated line" },
         unsure: { type: "boolean" },
@@ -243,6 +245,8 @@ const PHOTO_SYSTEM =
   "You read photos posted in the accounts group of a wholesale business in Uzbekistan that sells goods to dealers. " +
   "Dates are written day.month.year (03.12.26 = 2026-12-03). Numbers: a comma is the decimal separator (4231,77 = 4231.77); " +
   "spaces or dots group thousands in so'm amounts (176 904 000). Amounts in millions are so'm (uzs); amounts up to tens of thousands with cents are dollars (usd). " +
+  "Each dealer owes in three separate accounts: so'm (uzs, SA and LEAF goods), Timson dollars (tim: goods of the Timson brand, or a notebook page / note marked Тимсон / Timson) and other dollars (usd: Air air fresheners / освежитель, Doctor products and the rest). " +
+  "If a shipment is written as «Timson» / «Тимсон» / «Timson moli», it is tim. If one invoice mixes Timson goods with other dollar goods, return two shipments (one tim, one usd), each with its own items and total. " +
   "A photo is one of:\n" +
   "• invoice — a printed table with a yellow header: the date and the DEALER NAME (or 'Дата отгрузки', 'КЛИЕНТ'), columns Продукция / Количество / шт. в коробке / Цена / Скидка % / Сумма and a total 'Итого'. " +
   "Return one shipment: total = the Итого amount, items = every filled row (name, qty = Количество, price = Цена, sum = Сумма).\n" +
@@ -279,12 +283,12 @@ async function readOnce(base64: string, mediaType: string, caption: string): Pro
   return {
     kind: p.kind, dealer: String(p.dealer || "").trim(),
     shipments: (p.shipments || []).filter((s: any) => Number(s.total) > 0).map((s: any) => ({
-      date: okDate(s.date), dealer: String(s.dealer || "").trim(), cur: s.cur === "uzs" ? "uzs" : "usd",
+      date: okDate(s.date), dealer: String(s.dealer || "").trim(), cur: s.cur === "uzs" ? "uzs" : s.cur === "tim" ? "tim" : "usd",
       total: Math.round(Number(s.total) * 100) / 100, unsure: !!s.unsure,
       items: (s.items || []).map((i: any) => ({ name: String(i.name || "").trim(), qty: Number(i.qty) || 0, price: Number(i.price) || 0, sum: Number(i.sum) || 0 })).filter((i: any) => i.name),
     })),
     ledger: p.ledger && isFinite(Number(p.ledger.balance))
-      ? { cur: p.ledger.cur === "uzs" ? "uzs" : "usd", balance: Math.round(Number(p.ledger.balance) * 100) / 100, lastDate: okDate(p.ledger.lastDate), unsure: !!p.ledger.unsure }
+      ? { cur: p.ledger.cur === "uzs" ? "uzs" : p.ledger.cur === "tim" ? "tim" : "usd", balance: Math.round(Number(p.ledger.balance) * 100) / 100, lastDate: okDate(p.ledger.lastDate), unsure: !!p.ledger.unsure }
       : null,
   };
 }

@@ -7,7 +7,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Unbounded:wght@500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=20261203c">
+<link rel="stylesheet" href="style.css?v=20261204a">
 </head>
 <body>
 <div class="wrap">
@@ -51,6 +51,7 @@
   <section class="dl" id="dealersPane" aria-label="Dillerlar" hidden>
     <div class="balance skl dlsum">
       <div class="main"><div class="k">Dillerlarning bizga qarzi, dollar</div><div class="v num debt" id="dlUsd">0</div><div class="hint" id="dlHint"></div></div>
+      <div class="main"><div class="k">Timson qarzi, dollar</div><div class="v num debt" id="dlTim">0</div></div>
       <div class="main"><div class="k">Dillerlarning bizga qarzi, so'm (SA, LEAF)</div><div class="v num debt" id="dlUzs">0</div></div>
     </div>
     <div class="panel" id="dlListPanel">
@@ -59,7 +60,7 @@
       <div id="dlForm"></div>
       <div class="tblwrap">
         <table>
-          <thead><tr><th>Diller</th><th class="r">Qoldiq $</th><th class="r">Qoldiq so'm</th></tr></thead>
+          <thead><tr><th>Diller</th><th class="r">Qoldiq $</th><th class="r">Timson $</th><th class="r">Qoldiq so'm</th></tr></thead>
           <tbody id="dlRows"></tbody>
         </table>
       </div>
@@ -223,7 +224,7 @@
     </div>
   </section>
 </div>
-<script src="config.js?v=20261203c"></script>
-<script src="app.js?v=20261203c"></script>
+<script src="config.js?v=20261204a"></script>
+<script src="app.js?v=20261204a"></script>
 </body>
 </html>

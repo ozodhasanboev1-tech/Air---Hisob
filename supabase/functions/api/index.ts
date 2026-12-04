@@ -259,7 +259,7 @@ Deno.serve(async (req) => {
         const amount = sumUzs ? (rate ? Math.round((sumUzs / rate) * 100) / 100 : 0) : Math.round(num(e.amount) * 100) / 100;
         if (!amount && e.kind !== "opening" && !sumUzs) return json({ error: "invalid", message: "Summani yozing." }, 400);
         const row: Record<string, unknown> = {
-          dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : "usd", kind: e.kind, method, sum_uzs: sumUzs, rate,
+          dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : e.cur === "tim" ? "tim" : "usd", kind: e.kind, method, sum_uzs: sumUzs, rate,
           date: e.date, amount, note: String(e.note ?? "").slice(0, 500), doubt: null, updated_at: new Date().toISOString(),
         };
         if (typeof e.id === "string" && e.id) {

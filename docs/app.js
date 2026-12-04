@@ -143,7 +143,7 @@
       return `<button type="button" data-firm="${esc(sk.id)}" aria-pressed="${sk.id === firm}">${esc(sk.name)} ombori<small class="num">${fmt(t)} k</small></button>`;
     }).join('') + (dealers ? (() => {
       const t = dealerTotals();
-      return `<button type="button" data-firm="${DEALERS}" aria-pressed="${firm === DEALERS}">Dillerlar<small class="num">${fmt(t.usd)} $ · ${fmtMln(t.uzs)}</small></button>`;
+      return `<button type="button" data-firm="${DEALERS}" aria-pressed="${firm === DEALERS}">Dillerlar<small class="num">${fmt(t.usd)} $ · T ${fmt(t.tim)} $ · ${fmtMln(t.uzs)}</small></button>`;
     })() : '') + (firms.length > 1 ? `<button type="button" data-firm="${PAY_REPORT}" aria-pressed="${firm === PAY_REPORT}">Jami to'lovlar<small>hamma firma</small></button>` : '');
   }
   $('firmTabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) selectFirm(b.dataset.firm); });
@@ -719,7 +719,7 @@
   // Balance per currency = the latest «ostatka» (from Izzat aka's notebook) + yuk − to'lov ± tuzatish,
   // counting only what is dated after the ostatka (the notebook already holds the rest).
   const DL_KIND = { opening: ['open', 'OSTATKA'], shipment: ['ship', 'YUK'], payment: ['cash', 'NAQD'], adjust: ['adj', 'TUZATISH'] };
-  const CUR = { usd: '$', uzs: 'so\'m' };
+  const CUR = { usd: '$', uzs: 'so\'m', tim: '$ Timson' };
   const fmtMln = (v) => (Math.abs(v) >= 1e6 ? fmt(Math.round(v / 1e5) / 10) + ' mln so\'m' : fmt(v) + ' so\'m');
   let dlSel = null, dlDraft = null, dlDelAsk = null, dlDealerDraft = null;
   const dlPhotos = {};
@@ -735,15 +735,15 @@
     return Math.round(s * 100) / 100;
   }
   function dealerTotals() {
-    const t = { usd: 0, uzs: 0 };
-    if (dealers) dealers.list.forEach((d) => { t.usd += dlBalance(d.id, 'usd'); t.uzs += dlBalance(d.id, 'uzs'); });
+    const t = { usd: 0, uzs: 0, tim: 0 };
+    if (dealers) dealers.list.forEach((d) => { t.usd += dlBalance(d.id, 'usd'); t.tim += dlBalance(d.id, 'tim'); t.uzs += dlBalance(d.id, 'uzs'); });
     return t;
   }
   const balCell = (v, cur) => (v ? `<td class="r num${v < 0 ? ' over' : ''}">${fmt(v)}</td>` : '<td class="r num example">—</td>');
   function renderDealers() {
     if (!dealers) return;
     const t = dealerTotals();
-    $('dlUsd').textContent = fmt(t.usd) + ' $'; $('dlUzs').textContent = fmt(t.uzs) + ' so\'m';
+    $('dlUsd').textContent = fmt(t.usd) + ' $'; $('dlUzs').textContent = fmt(t.uzs) + ' so\'m'; $('dlTim').textContent = fmt(t.tim) + ' $';
     $('dlHint').textContent = dealers.list.length + ' ta diller';
     $('dlListPanel').hidden = !!dlSel; $('dlOne').hidden = !dlSel;
     $('dlForm').innerHTML = dlDealerDraft && !dlSel ? dealerFormHtml() : '';
@@ -752,22 +752,22 @@
     const last = {};
     dealers.entries.forEach((e) => { if (!last[e.dealer] || e.date > last[e.dealer]) last[e.dealer] = e.date; });
     const rows = dealers.list.filter((d) => !q || norm([d.name, d.region, ...(d.aliases || [])].join(' ')).includes(q))
-      .map((d) => ({ d, usd: dlBalance(d.id, 'usd'), uzs: dlBalance(d.id, 'uzs') }))
-      .sort((a, b) => (Math.abs(b.usd) + Math.abs(b.uzs) / 12000) - (Math.abs(a.usd) + Math.abs(a.uzs) / 12000) || a.d.name.localeCompare(b.d.name));
+      .map((d) => ({ d, usd: dlBalance(d.id, 'usd'), tim: dlBalance(d.id, 'tim'), uzs: dlBalance(d.id, 'uzs') }))
+      .sort((a, b) => (Math.abs(b.usd) + Math.abs(b.tim) + Math.abs(b.uzs) / 12000) - (Math.abs(a.usd) + Math.abs(a.tim) + Math.abs(a.uzs) / 12000) || a.d.name.localeCompare(b.d.name));
     const doubts = new Set(dealers.entries.filter((e) => e.doubt || (e.sum_uzs != null && !e.rate)).map((e) => e.dealer));
-    $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(uzs)}</tr>`).join('')
-      : `<tr><td colspan="3" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
+    $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, tim, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(tim)}${balCell(uzs)}</tr>`).join('')
+      : `<tr><td colspan="4" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
   }
   function renderDealer() {
     const d = dealers.list.find((x) => x.id === dlSel);
     if (!d) { dlSel = null; return renderDealers(); }
-    const usd = dlBalance(d.id, 'usd'), uzs = dlBalance(d.id, 'uzs');
+    const usd = dlBalance(d.id, 'usd'), tim = dlBalance(d.id, 'tim'), uzs = dlBalance(d.id, 'uzs');
     const v = (x, cur) => `<span class="${x < 0 ? 'over' : ''}">${fmt(x)} ${CUR[cur]}</span>`;
     $('dlHead').innerHTML = dlDealerDraft ? dealerFormHtml() : `<div class="dlhead"><h2>${esc(d.name)}</h2>
       <span class="example">${esc([d.region, d.phone].filter(Boolean).join(' · ') || 'viloyat va telefon yozilmagan')}</span>
-      <div class="two"><div><div class="k">Qarzi, dollar</div><div class="v num">${v(usd, 'usd')}</div></div><div><div class="k">Qarzi, so'm</div><div class="v num">${v(uzs, 'uzs')}</div></div></div></div>`;
+      <div class="two"><div><div class="k">Qarzi, dollar</div><div class="v num">${v(usd, 'usd')}</div></div><div><div class="k">Timson qarzi</div><div class="v num">${v(tim, 'tim')}</div></div><div><div class="k">Qarzi, so'm</div><div class="v num">${v(uzs, 'uzs')}</div></div></div></div>`;
     const own = dealers.entries.filter((e) => e.dealer === d.id);
-    const ops = { usd: dlOpening(own, 'usd'), uzs: dlOpening(own, 'uzs') };
+    const ops = { usd: dlOpening(own, 'usd'), tim: dlOpening(own, 'tim'), uzs: dlOpening(own, 'uzs') };
     const list = own.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || 0) - (a.created_at || 0));
     $('dlMoves').innerHTML = (dlDraft ? dlEntryFormHtml() : '') + (list.length ? list.map((e) => {
       let [cls, label] = DL_KIND[e.kind] || ['adj', e.kind];
@@ -820,14 +820,14 @@
         <label>Turi<select data-de="kind">${DL_KIND_OPTS.map(([v, l]) => `<option value="${v}"${e.kind === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Sana<input type="date" data-de="date" value="${esc(e.date)}"></label>
       </div>
-      <div class="seg" role="group" aria-label="Valyuta"><button type="button" data-decur="usd" aria-pressed="${e.cur === 'usd'}">Dollar ($)</button><button type="button" data-decur="uzs" aria-pressed="${e.cur === 'uzs'}">So'm (SA, LEAF)</button></div>
+      <div class="seg" role="group" aria-label="Valyuta"><button type="button" data-decur="usd" aria-pressed="${e.cur === 'usd'}">Dollar ($)</button><button type="button" data-decur="tim" aria-pressed="${e.cur === 'tim'}">Timson ($)</button><button type="button" data-decur="uzs" aria-pressed="${e.cur === 'uzs'}">So'm (SA, LEAF)</button></div>
       ${e.kind === 'payment' ? `<div class="seg" role="group" aria-label="To'lov turi"><button type="button" data-demethod="naqd" aria-pressed="${e.method !== 'perechisleniya'}">Naqd (kassa)</button><button type="button" data-demethod="perechisleniya" aria-pressed="${e.method === 'perechisleniya'}">Perechisleniya</button></div>` : ''}
-      ${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur === 'usd' ? `<div class="row">
+      ${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur !== 'uzs' ? `<div class="row">
         <label>So'm summasi<input data-de="sum_uzs" inputmode="decimal" value="${e.sum_uzs ? fmt(e.sum_uzs) : ''}" placeholder="27 000 000"></label>
         <label>Kurs<input data-de="rate" inputmode="decimal" value="${e.rate ? fmt(e.rate) : ''}" placeholder="12 040"></label>
       </div>
       <p class="example" id="dlConv">${dlConvText(e)}</p>` : ''}
-      <label${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur === 'usd' && e.sum_uzs ? ' hidden' : ''}>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
+      <label${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur !== 'uzs' && e.sum_uzs ? ' hidden' : ''}>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
       ${e.kind === 'opening' ? '<p class="example">Ostatka sanasi va undan oldingi yozuvlar qoldiqqa qayta qo\'shilmaydi.</p>' : ''}
       <label>Izoh<input data-de="note" value="${esc(e.note || '')}" placeholder="nima uchun, kim orqali…"></label>
       <div class="row" style="justify-content:flex-end"><span class="msg" id="dlEntryMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
