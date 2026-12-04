@@ -16,7 +16,7 @@ import { canonical, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf
 import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment } from "../_shared/parse.ts";
 import {
   balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
-  parseKurs, parsePrixod, readDealerPhoto, upsertDealerEntry,
+  parseKurs, parsePrixod, TIMSON_RE, readDealerPhoto, upsertDealerEntry,
 } from "../_shared/dealers.ts";
 
 const SECRET = Deno.env.get("TG_WEBHOOK_SECRET") || "";
@@ -992,7 +992,7 @@ async function skladOpening(msg: any, body: string) {
 // ---------- dealers (dillerlar): group «Хисоб китоблар» ----------
 // Muhammad / Abdurahim aka write cash payments as text; Izzat aka posts invoices, notes and notebook
 // pages as photos. Everything else (the owner's cash-order screenshots, chat) is only kept in inbox.
-const CUR_LABEL: Record<Cur, string> = { usd: "$", uzs: "so'm" };
+const CUR_LABEL: Record<Cur, string> = { usd: "$", uzs: "so'm", tim: "$ (Timson)" };
 const money = (v: number, cur: Cur) => `${fmt(v)} ${CUR_LABEL[cur]}`;
 
 async function dealerFor(written: string, dealers: Dealer[]): Promise<{ dealer: Dealer; isNew: boolean; sure: boolean }> {
@@ -1082,13 +1082,14 @@ async function dealerPrixod(msg: any, text: string, edited: boolean) {
   const payer = p.payer || "Noma'lum (prixod)";
   const { dealer, isNew, sure } = await dealerFor(payer, dealers);
   const date = p.date || tashkentDate(msg.date);
+  const cur: Cur = TIMSON_RE.test(p.firm) ? "tim" : "usd";  // money that went to Timson pays off the Timson debt
   const rate = (await dealerRates())[date] || null;
   const amount = rate ? roundUsd(p.sum / rate) : 0;
   const doubt = !p.payer ? "kimdan tushgani yozilmagan" : isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${p.payer}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
   const prev = old?.original;
   const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
   await upsertDealerEntry({
-    id, dealer: dealer.id, cur: "usd", kind: "payment", method: "perechisleniya", date, amount, sum_uzs: p.sum, rate, firm: p.firm,
+    id, dealer: dealer.id, cur, kind: "payment", method: "perechisleniya", date, amount, sum_uzs: p.sum, rate, firm: p.firm,
     note: [`Prixod ${p.firm}`.trim(), p.bankPayer].filter(Boolean).join(" · ").slice(0, 300), doubt, source: "telegram", sender: who(msg.from || {}),
     original: { text, from: who(msg.from || {}), at: msg.date * 1000, ...(rate ? { autoRate: true } : {}),
       ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
@@ -1098,8 +1099,8 @@ async function dealerPrixod(msg: any, text: string, edited: boolean) {
   const head = `🏦 Dillerlar, perechisleniya${edited && old ? " (o'zgartirildi)" : ""}: ${dealer.name}, ${fmt(p.sum)} so'm${p.firm ? ` → ${p.firm}` : ""}, ${fmtDay(date)}.`;
   const warn = doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada tuzating.` : "";
   if (rate) {
-    const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, "usd");
-    await notifyOwners(`${head}\nKurs ${fmt(rate)} → − ${money(amount, "usd")}. Qoldiq: ${money(bal, "usd")}.${warn}`);
+    const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, cur);
+    await notifyOwners(`${head}\nKurs ${fmt(rate)} → − ${money(amount, cur)}. Qoldiq: ${money(bal, cur)}.${warn}`);
   } else {
     await notifyOwners(`${head}\n${fmtDay(date)} kursi hali yo'q, kurs kelganda dollarga o'girib ayiraman.${warn}`);
   }
@@ -1125,9 +1126,9 @@ async function dealerKurs(msg: any, text: string, edited: boolean) {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ rate: k.rate, amount, original: { ...(r.original || {}), autoRate: true }, updated_at: new Date().toISOString() }),
     });
-    const bal = balanceOf(await listDealerEntries(r.dealer), r.dealer, "usd");
+    const bal = balanceOf(await listDealerEntries(r.dealer), r.dealer, r.cur);
     const name = dealers.find((d) => d.id === r.dealer)?.name || r.dealer;
-    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = − ${money(amount, "usd")} (qoldiq ${money(bal, "usd")})`);
+    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = − ${money(amount, r.cur)} (qoldiq ${money(bal, r.cur)})`);
   }
   if (!lines.length && !(edited || was)) return;
   const head = was && was !== k.rate ? `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(was)} → ${fmt(k.rate)} ga o'zgardi.` : `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(k.rate)}.`;
