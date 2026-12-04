@@ -799,7 +799,6 @@
       const amt = e.kind === 'payment' ? Math.abs(e.amount) : e.amount;
       const o = e.original || {};
       const t = o.at ? new Date(o.at).toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-      const ph = dlPhotos[e.id];
       return `<div class="card${inOp || stale ? ' muted' : ''}">
         <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(e.date)}</span><span class="amt num ${e.kind === 'payment' ? 'minus' : e.kind === 'shipment' ? 'plus' : ''}">${sign}${fmt(amt)} <span class="cur">${CUR[e.cur]}</span></span></div>
         ${e.sum_uzs != null ? `<div class="desc num">${fmt(e.sum_uzs)} so'm ${e.rate ? `÷ kurs ${fmt(e.rate)}` : ''}</div>` : ''}
@@ -811,10 +810,30 @@
         ${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}
         ${inOp ? '<span class="warn">Sanasi ostatkadan oldin yoki o\'sha kuni: ostatka ichida, qoldiqqa qayta qo\'shilmadi</span>' : ''}
         ${stale ? '<span class="example">Eski ostatka, yangisi bor</span>' : ''}
-        ${o.text ? `<details><summary class="example">💬 Asli</summary><div class="orig"><pre>${esc(o.text)}</pre></div></details>` : ''}
-        ${o.photo ? (ph && ph.photo ? `<div class="orig"><a href="${esc(ph.photo)}" target="_blank" rel="noopener"><img src="${esc(ph.photo)}" alt="Asl rasm"></a></div>` : `<div class="acts"><button class="ghost" data-dlphoto="${esc(e.id)}">${ph && ph.loading ? 'Yuklanmoqda…' : '📷 Asli'}</button></div>`) : ''}
+        ${o.text || o.photo ? `<div class="acts"><button class="ghost" data-dlorig="${esc(e.id)}" aria-expanded="${dlOrig.has(e.id)}">${dlOrig.has(e.id) ? 'Aslini yopish' : (o.photo ? '📷 Asli' : '💬 Asli') + ((o.replies || []).length ? ` · ${o.replies.length} javob` : '')}</button></div>${dlOrig.has(e.id) ? dlChat(e) : ''}` : ''}
         <div class="acts"><button class="ghost" data-act="edit" data-dledit="${esc(e.id)}">Tahrirlash</button><button class="ghost danger" data-act="del" data-dldel="${esc(e.id)}">${dlDelAsk === e.id ? 'Rostdan o\'chirilsinmi?' : 'O\'chirish'}</button></div>
       </div>`;
+  }
+  // «Asli»: the post and the replies to it, drawn like the Telegram group.
+  const dlOrig = new Set();
+  const tgTime = (ms) => (ms ? new Date(ms).toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
+  const tgColor = (name) => { let h = 0; for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) % 360; return `hsl(${h} 70% 68%)`; };
+  function tgPhoto(e, path) {
+    const ph = dlPhotos[e.id + '|' + path];
+    return ph && ph.photo ? `<a href="${esc(ph.photo)}" target="_blank" rel="noopener"><img src="${esc(ph.photo)}" alt="Rasm"></a>`
+      : `<button class="ghost" data-dlphoto="${esc(e.id)}" data-path="${esc(path)}">${ph && ph.loading ? 'Yuklanmoqda…' : ph && ph.error ? 'Yuklanmadi, qayta bosing' : '📷 Rasmni ochish'}</button>`;
+  }
+  function tgMsg(e, m, quote) {
+    return `<div class="tgmsg">${quote ? `<div class="tgquote"><b style="color:${tgColor(quote.from)}">${esc(quote.from || '')}</b>${esc(String(quote.text || (quote.photo ? '📷 Rasm' : '')).slice(0, 80))}</div>` : ''}
+      <div class="tgname" style="color:${tgColor(m.from)}">${esc(m.from || 'Noma\'lum')}</div>
+      ${m.photo ? `<div class="tgph">${tgPhoto(e, m.photo)}</div>` : ''}
+      ${m.text ? `<div class="tgtext">${esc(m.text)}</div>` : ''}
+      <div class="tgtime">${m.editedAt ? 'tahrirlangan · ' : ''}${tgTime(m.at)}</div></div>`;
+  }
+  function dlChat(e) {
+    const o = e.original || {};
+    const hist = (o.history || []).map((h) => `<div class="tgold">Oldingi matn (${tgTime(h.at)}):<pre>${esc(h.text || '')}</pre></div>`).join('');
+    return `<div class="tgchat">${tgMsg(e, o)}${hist}${(o.replies || []).map((r) => tgMsg(e, r, o)).join('')}</div>`;
   }
   let dlFeedN = 30, dlFeedKind = 'all';
   const DL_FEED_KINDS = [['all', 'Hammasi'], ['shipment', 'Yuk'], ['naqd', 'Kassa'], ['perechisleniya', 'Perech.'], ['adjust', 'Tuzatish']];
@@ -894,8 +913,21 @@
     }
   });
   pane.addEventListener('click', async (ev) => {
-    const c = ev.target.closest('button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto],button[data-dlopen],button[data-dlfeed],button[data-dlmore]');
+    const c = ev.target.closest('button[data-dlorig],button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto],button[data-dlopen],button[data-dlfeed],button[data-dlmore]');
     if (!c) return;
+    if (c.dataset.dlorig) {
+      const id = c.dataset.dlorig;
+      if (dlOrig.has(id)) { dlOrig.delete(id); return renderDealers(); }
+      dlOrig.add(id); renderDealers();
+      // Open the photos straight away, as in the group.
+      const e = dealers.entries.find((x) => x.id === id), o = (e && e.original) || {};
+      const paths = [o.photo, ...(o.replies || []).map((r) => r.photo)].filter(Boolean).filter((p) => !dlPhotos[id + '|' + p]);
+      paths.forEach((p) => { dlPhotos[id + '|' + p] = { loading: true }; });
+      if (paths.length) renderDealers();
+      await Promise.all(paths.map(async (p) => { try { dlPhotos[id + '|' + p] = await api('dealerPhoto', { id, path: p }); } catch { dlPhotos[id + '|' + p] = { error: true }; } }));
+      if (paths.length) renderDealers();
+      return;
+    }
     if (c.dataset.dlopen) { dlSel = c.dataset.dlopen; dlDraft = null; dlDealerDraft = null; renderDealers(); window.scrollTo({ top: 0 }); return; }
     if (c.dataset.dlfeed) { dlFeedKind = c.dataset.dlfeed; dlFeedN = 30; return renderDealers(); }
     if (c.dataset.dlmore) { dlFeedN += 30; return renderDealers(); }
@@ -922,9 +954,9 @@
       return;
     }
     if (c.dataset.dlphoto) {
-      const id = c.dataset.dlphoto;
-      dlPhotos[id] = { loading: true }; renderDealers();
-      try { dlPhotos[id] = await api('dealerPhoto', { id }); } catch (err) { dlPhotos[id] = null; alert(err.message || 'Yuklanmadi'); }
+      const id = c.dataset.dlphoto, path = c.dataset.path || '', k = id + '|' + path;
+      dlPhotos[k] = { loading: true }; renderDealers();
+      try { dlPhotos[k] = await api('dealerPhoto', path ? { id, path } : { id }); } catch (err) { dlPhotos[k] = { error: true }; }
       renderDealers();
     }
   });
