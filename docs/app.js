@@ -757,6 +757,7 @@
     const doubts = new Set(dealers.entries.filter((e) => e.doubt || (e.sum_uzs != null && !e.rate)).map((e) => e.dealer));
     $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, tim, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(tim)}${balCell(uzs)}</tr>`).join('')
       : `<tr><td colspan="4" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
+    renderDlFeed();
   }
   function renderDealer() {
     const d = dealers.list.find((x) => x.id === dlSel);
@@ -769,7 +770,10 @@
     const own = dealers.entries.filter((e) => e.dealer === d.id);
     const ops = { usd: dlOpening(own, 'usd'), tim: dlOpening(own, 'tim'), uzs: dlOpening(own, 'uzs') };
     const list = own.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || 0) - (a.created_at || 0));
-    $('dlMoves').innerHTML = (dlDraft ? dlEntryFormHtml() : '') + (list.length ? list.map((e) => {
+    $('dlMoves').innerHTML = (dlDraft ? dlEntryFormHtml() : '') + (list.length ? list.map((e) => dlCard(e, ops, false)).join('') : '<div class="empty"><b>Hali yozuv yo\'q</b>Ostatka, yuk yoki to\'lov qo\'shing.</div>');
+  }
+  // One movement card. In the all-dealers feed (withDealer) it also names the dealer, and the name opens its page.
+  function dlCard(e, ops, withDealer) {
       let [cls, label] = DL_KIND[e.kind] || ['adj', e.kind];
       if (e.kind === 'payment' && e.method === 'perechisleniya') { cls = 'bank'; label = 'PERECH.'; }
       const op = ops[e.cur], inOp = e.kind !== 'opening' && op && e.date <= op.date, stale = e.kind === 'opening' && op && op.id !== e.id;
@@ -782,6 +786,7 @@
         <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(e.date)}</span><span class="amt num ${e.kind === 'payment' ? 'minus' : e.kind === 'shipment' ? 'plus' : ''}">${sign}${fmt(amt)} <span class="cur">${CUR[e.cur]}</span></span></div>
         ${e.sum_uzs != null ? `<div class="desc num">${fmt(e.sum_uzs)} so'm ${e.rate ? `÷ kurs ${fmt(e.rate)}` : ''}</div>` : ''}
         ${e.sum_uzs != null && !e.rate ? '<span class="warn">⏳ Kurs kutilmoqda: Abdurahim shu kunning kursini yozgach dollarga o\'giriladi (yoki kursni o\'zingiz yozing)</span>' : ''}
+        ${withDealer ? `<div class="desc"><button type="button" class="linkbtn" data-dlopen="${esc(e.dealer)}">${esc((dealers.list.find((d) => d.id === e.dealer) || {}).name || e.dealer)}</button></div>` : ''}
         <div class="desc">${esc(e.note || '')}<small>${esc([o.from || e.sender, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
         ${(e.items || []).length ? `<details><summary class="example">${e.items.length} ta tovar</summary><ul>${e.items.map((i) => `<li>${esc(i.name)} — <span class="num">${fmt(i.qty)} × ${fmt(i.price)} = ${fmt(i.sum || i.qty * i.price)}</span></li>`).join('')}</ul></details>` : ''}
         ${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}
@@ -791,7 +796,21 @@
         ${o.photo ? (ph && ph.photo ? `<div class="orig"><a href="${esc(ph.photo)}" target="_blank" rel="noopener"><img src="${esc(ph.photo)}" alt="Asl rasm"></a></div>` : `<div class="acts"><button class="ghost" data-dlphoto="${esc(e.id)}">${ph && ph.loading ? 'Yuklanmoqda…' : '📷 Asli'}</button></div>`) : ''}
         <div class="acts"><button class="ghost" data-act="edit" data-dledit="${esc(e.id)}">Tahrirlash</button><button class="ghost danger" data-act="del" data-dldel="${esc(e.id)}">${dlDelAsk === e.id ? 'Rostdan o\'chirilsinmi?' : 'O\'chirish'}</button></div>
       </div>`;
-    }).join('') : '<div class="empty"><b>Hali yozuv yo\'q</b>Ostatka, yuk yoki to\'lov qo\'shing.</div>');
+  }
+  let dlFeedN = 30, dlFeedKind = 'all';
+  const DL_FEED_KINDS = [['all', 'Hammasi'], ['shipment', 'Yuk'], ['naqd', 'Kassa'], ['perechisleniya', 'Perech.'], ['adjust', 'Tuzatish']];
+  function renderDlFeed() {
+    const q = norm($('dlSearch').value || '');
+    const match = (e) => dlFeedKind === 'all' || e.kind === dlFeedKind || e.method === dlFeedKind;
+    const named = (e) => { if (!q) return true; const d = dealers.list.find((x) => x.id === e.dealer); return d && norm([d.name, d.region, ...(d.aliases || [])].join(' ')).includes(q); };
+    const all = dealers.entries.filter((e) => e.kind !== 'opening' && match(e) && named(e))
+      .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || 0) - (a.created_at || 0));
+    const opsOf = {};
+    const ops = (id) => opsOf[id] || (opsOf[id] = (() => { const own = dealers.entries.filter((x) => x.dealer === id); return { usd: dlOpening(own, 'usd'), tim: dlOpening(own, 'tim'), uzs: dlOpening(own, 'uzs') }; })());
+    $('dlFeedKinds').innerHTML = DL_FEED_KINDS.map(([v, l]) => `<button type="button" data-dlfeed="${v}" aria-pressed="${dlFeedKind === v}">${l}</button>`).join('');
+    $('dlFeed').innerHTML = all.length ? all.slice(0, dlFeedN).map((e) => dlCard(e, ops(e.dealer), true)).join('')
+      + (all.length > dlFeedN ? `<div class="acts"><button type="button" class="ghost" data-dlmore="1">Yana ko'rsatish (${all.length - dlFeedN} ta)</button></div>` : '')
+      : '<div class="empty"><b>Harakat yo\'q</b>Guruhga kassa, yuk yoki prixod tashlanganda shu yerda chiqadi.</div>';
   }
   function dealerFormHtml() {
     const d = dlDealerDraft;
@@ -856,8 +875,11 @@
     }
   });
   pane.addEventListener('click', async (ev) => {
-    const c = ev.target.closest('button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto]');
+    const c = ev.target.closest('button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto],button[data-dlopen],button[data-dlfeed],button[data-dlmore]');
     if (!c) return;
+    if (c.dataset.dlopen) { dlSel = c.dataset.dlopen; dlDraft = null; dlDealerDraft = null; renderDealers(); window.scrollTo({ top: 0 }); return; }
+    if (c.dataset.dlfeed) { dlFeedKind = c.dataset.dlfeed; dlFeedN = 30; return renderDealers(); }
+    if (c.dataset.dlmore) { dlFeedN += 30; return renderDealers(); }
     if (c.dataset.dlf === 'cancel') { dlDraft = null; return renderDealers(); }
     if (c.dataset.dlf === 'dcancel') { dlDealerDraft = null; return renderDealers(); }
     if (c.dataset.dlf === 'ddel') {
@@ -869,6 +891,7 @@
     if (c.dataset.demethod) { dlDraft.method = c.dataset.demethod; return renderDealers(); }
     if (c.dataset.dledit) {
       const e = dealers.entries.find((x) => x.id === c.dataset.dledit);
+      if (e && dlSel !== e.dealer) { dlSel = e.dealer; window.scrollTo({ top: 0 }); }
       if (e) { dlDraft = { id: e.id, dealer: e.dealer, kind: e.kind, cur: e.cur, method: e.method || 'naqd', date: e.date, amount: Number(e.amount), sum_uzs: e.sum_uzs, rate: e.rate, note: e.note || '' }; renderDealers(); $('dlEntryForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
       return;
     }
