@@ -734,6 +734,23 @@
     own.forEach((e) => { if (counts(e, op)) s += e.kind === 'payment' ? -e.amount : +e.amount; });
     return Math.round(s * 100) / 100;
   }
+  // Balance before and after each counted movement, per dealer and currency, in date order.
+  const CUR_NAME = { usd: 'Dollar', tim: 'Timson', uzs: 'So\'m' };
+  let dlRun = {};
+  function dlRunning() {
+    dlRun = {};
+    const groups = {};
+    dealers.entries.forEach((e) => { (groups[e.dealer + '|' + e.cur] = groups[e.dealer + '|' + e.cur] || []).push(e); });
+    Object.values(groups).forEach((own) => {
+      const op = dlOpening(own, own[0].cur);
+      let bal = op ? Number(op.amount) : 0;
+      own.slice().sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0)).forEach((e) => {
+        if (!counts(e, op) || (e.sum_uzs != null && !e.rate)) return;
+        const next = Math.round((bal + (e.kind === 'payment' ? -e.amount : +e.amount)) * 100) / 100;
+        dlRun[e.id] = [bal, next]; bal = next;
+      });
+    });
+  }
   function dealerTotals() {
     const t = { usd: 0, uzs: 0, tim: 0 };
     if (dealers) dealers.list.forEach((d) => { t.usd += dlBalance(d.id, 'usd'); t.tim += dlBalance(d.id, 'tim'); t.uzs += dlBalance(d.id, 'uzs'); });
@@ -742,6 +759,7 @@
   const balCell = (v, cur) => (v ? `<td class="r num${v < 0 ? ' over' : ''}">${fmt(v)}</td>` : '<td class="r num example">—</td>');
   function renderDealers() {
     if (!dealers) return;
+    dlRunning();
     const t = dealerTotals();
     $('dlUsd').textContent = fmt(t.usd) + ' $'; $('dlUzs').textContent = fmt(t.uzs) + ' so\'m'; $('dlTim').textContent = fmt(t.tim) + ' $';
     $('dlHint').textContent = dealers.list.length + ' ta diller';
@@ -788,6 +806,7 @@
         ${e.sum_uzs != null && !e.rate ? '<span class="warn">⏳ Kurs kutilmoqda: Abdurahim shu kunning kursini yozgach dollarga o\'giriladi (yoki kursni o\'zingiz yozing)</span>' : ''}
         ${withDealer ? `<div class="desc"><button type="button" class="linkbtn" data-dlopen="${esc(e.dealer)}">${esc((dealers.list.find((d) => d.id === e.dealer) || {}).name || e.dealer)}</button></div>` : ''}
         <div class="desc">${esc(e.note || '')}<small>${esc([o.from || e.sender, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
+        ${dlRun[e.id] ? `<div class="run num">${CUR_NAME[e.cur]}: oldin ${fmt(dlRun[e.id][0])} → endi <b>${fmt(dlRun[e.id][1])}</b> ${CUR[e.cur]}</div>` : ''}
         ${(e.items || []).length ? `<details><summary class="example">${e.items.length} ta tovar</summary><ul>${e.items.map((i) => `<li>${esc(i.name)} — <span class="num">${fmt(i.qty)} × ${fmt(i.price)} = ${fmt(i.sum || i.qty * i.price)}</span></li>`).join('')}</ul></details>` : ''}
         ${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}
         ${inOp ? '<span class="warn">Sanasi ostatkadan oldin yoki o\'sha kuni: ostatka ichida, qoldiqqa qayta qo\'shilmadi</span>' : ''}

@@ -994,6 +994,17 @@ async function skladOpening(msg: any, body: string) {
 // pages as photos. Everything else (the owner's cash-order screenshots, chat) is only kept in inbox.
 const CUR_LABEL: Record<Cur, string> = { usd: "$", uzs: "so'm", tim: "$ (Timson)" };
 const money = (v: number, cur: Cur) => `${fmt(v)} ${CUR_LABEL[cur]}`;
+const CUR_NAME: Record<Cur, string> = { usd: "Dollar", tim: "Timson", uzs: "So'm" };
+// «Dollar: 32 146 $ → − 5 000 $ → 27 146 $» and all three balances of the dealer, for the owner's DM.
+async function dealerState(dealerId: string, cur: Cur, entryId: string): Promise<string> {
+  const all = await listDealerEntries(dealerId);
+  const after = balanceOf(all, dealerId, cur);
+  const before = balanceOf(all.filter((e) => e.id !== entryId), dealerId, cur);
+  const d = Math.round((after - before) * 100) / 100;
+  const move = d ? `${CUR_NAME[cur]}: ${money(before, cur)} → ${d < 0 ? "−" : "+"} ${money(Math.abs(d), cur)} → ${money(after, cur)}` : `${CUR_NAME[cur]}: ${money(after, cur)} (qoldiq o'zgarmadi)`;
+  const tot = (["usd", "tim", "uzs"] as Cur[]).map((c) => `${CUR_NAME[c]} ${money(balanceOf(all, dealerId, c), c)}`).join(" · ");
+  return `${move}\nHamma qarzi: ${tot}`;
+}
 
 async function dealerFor(written: string, dealers: Dealer[]): Promise<{ dealer: Dealer; isNew: boolean; sure: boolean }> {
   const m = matchDealer(written, dealers);
@@ -1050,11 +1061,11 @@ async function dealersPost(msg: any, cfg: any, edited: boolean) {
     created_at: old?.created_at ?? msg.date * 1000,
   });
   await react(msg);
-  const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, k.cur);
+  const state = await dealerState(dealer.id, k.cur, id);
   if (edited && old) {
-    await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, k.cur)}. Qoldiq: ${money(bal, k.cur)}.`);
+    await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, k.cur)}.\n${state}`);
   } else if (!old) {
-    await notifyOwners(`💵 Dillerlar, kassa: ${dealer.name} − ${money(k.amount, k.cur)} (${who(from)}).${doubt ? `\n⚠️ ${doubt}.` : ""}\nQoldiq: ${money(bal, k.cur)}.${doubt ? "\nNoto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating." : ""}`);
+    await notifyOwners(`💵 Kassa: ${dealer.name} (${who(from)})\n${state}${doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating.` : ""}`);
   }
 }
 
@@ -1099,8 +1110,7 @@ async function dealerPrixod(msg: any, text: string, edited: boolean) {
   const head = `🏦 Dillerlar, perechisleniya${edited && old ? " (o'zgartirildi)" : ""}: ${dealer.name}, ${fmt(p.sum)} so'm${p.firm ? ` → ${p.firm}` : ""}, ${fmtDay(date)}.`;
   const warn = doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada tuzating.` : "";
   if (rate) {
-    const bal = balanceOf(await listDealerEntries(dealer.id), dealer.id, cur);
-    await notifyOwners(`${head}\nKurs ${fmt(rate)} → − ${money(amount, cur)}. Qoldiq: ${money(bal, cur)}.${warn}`);
+    await notifyOwners(`${head}\nKurs ${fmt(rate)}.\n${await dealerState(dealer.id, cur, id)}${warn}`);
   } else {
     await notifyOwners(`${head}\n${fmtDay(date)} kursi hali yo'q, kurs kelganda dollarga o'girib ayiraman.${warn}`);
   }
@@ -1126,9 +1136,8 @@ async function dealerKurs(msg: any, text: string, edited: boolean) {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ rate: k.rate, amount, original: { ...(r.original || {}), autoRate: true }, updated_at: new Date().toISOString() }),
     });
-    const bal = balanceOf(await listDealerEntries(r.dealer), r.dealer, r.cur);
     const name = dealers.find((d) => d.id === r.dealer)?.name || r.dealer;
-    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = − ${money(amount, r.cur)} (qoldiq ${money(bal, r.cur)})`);
+    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = ${money(amount, r.cur)}\n${await dealerState(r.dealer, r.cur, r.id)}`);
   }
   if (!lines.length && !(edited || was)) return;
   const head = was && was !== k.rate ? `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(was)} → ${fmt(k.rate)} ga o'zgardi.` : `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(k.rate)}.`;
@@ -1202,9 +1211,7 @@ async function dealerPhoto(msg: any) {
       });
       entries = await listDealerEntries();
       const inOpening = opening && date <= opening.date;
-      if (d || inOpening) {
-        notes.push(`📦 ${dealer.name}: yuk ${money(s.total, cur)} (${date.slice(8)}.${date.slice(5, 7)})${d ? ` — ${d}` : ""}${inOpening ? " — sanasi ostatkadan oldin, qoldiqqa qo'shilmadi" : ""}.`);
-      }
+      notes.push(`📦 Yuk: ${dealer.name}, ${money(s.total, cur)} (${date.slice(8)}.${date.slice(5, 7)})${inOpening ? " — sanasi ostatkadan oldin, qoldiqqa qo'shilmadi" : ""}\n${await dealerState(dealer.id, cur, `${base}-${n}`)}${d ? `\n⚠️ ${d}` : ""}`);
     }
   }
   if (notes.length || doubt) await notifyOwners(`Dillerlar, ${sender} ${when(msg.date)}:\n${notes.join("\n") || "Rasm o'qildi"}${doubt && !notes.length ? `\n(${doubt})` : ""}`);
