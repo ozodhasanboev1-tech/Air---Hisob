@@ -1027,6 +1027,13 @@ async function dealerFor(written: string, dealers: Dealer[]): Promise<{ dealer: 
 async function dealersPost(msg: any, cfg: any, edited: boolean) {
   const from = msg.from || {};
   if (from.is_bot) return;
+  // A reply to a booked post (the owner's cash-order screenshot, a «✅», a correction) is kept with that
+  // entry, so the app shows the whole conversation as it looked in the group.
+  const rt = msg.reply_to_message;
+  if (rt && !(msg.text && (parseKassa(msg.text) || parseKurs(msg.text) || /prixod/i.test(msg.text)))) {
+    const rows: any[] = await rest(`dealer_entries?id=like.${docId(msg.chat.id, rt.message_id)}*&select=id,original`);
+    if (rows.length) return void await dealerReply(msg, rows);
+  }
   const name = [from.first_name, from.last_name, from.username].filter(Boolean).join(" ");
   const is = (re?: string) => !!re && new RegExp(re, "i").test(name);
   if (msg.photo) {
@@ -1144,6 +1151,27 @@ async function dealerKurs(msg: any, text: string, edited: boolean) {
   await notifyOwners(lines.length ? `${head}\nPerechisleniyalar dollarga o'girildi:\n${lines.join("\n")}` : `${head} Shu kunga kutayotgan perechisleniya yo'q.`);
 }
 
+async function dealerReply(msg: any, rows: any[]) {
+  const key = docId(msg.chat.id, msg.message_id);
+  let photo: string | undefined;
+  if (msg.photo) {
+    const sizes = msg.photo;
+    const pick = sizes.filter((s: any) => (s.width || 0) <= 1280).pop() || sizes[sizes.length - 1];
+    const { bytes, mediaType } = await downloadFile(pick.file_id);
+    photo = await storePhoto(`dillerlar/rep-${key}.${mediaType.includes("png") ? "png" : "jpg"}`, bytes, mediaType)
+      .catch((err) => (console.error("storePhoto", err), undefined));
+  }
+  const reply = { key, from: who(msg.from || {}), at: msg.date * 1000, text: (msg.text || msg.caption || "").trim() || undefined, photo,
+    ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}) };
+  for (const r of rows) {
+    const o = r.original || {};
+    const replies = [...(o.replies || []).filter((x: any) => x.key !== key), reply].slice(-10);
+    await rest(`dealer_entries?id=eq.${encodeURIComponent(r.id)}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ original: { ...o, replies } }),
+    });
+  }
+}
+
 async function dealerPhoto(msg: any) {
   const base = docId(msg.chat.id, msg.message_id);
   const sender = who(msg.from || {});
@@ -1152,7 +1180,7 @@ async function dealerPhoto(msg: any) {
   const { bytes, mediaType } = await downloadFile(sizes[sizes.length - 1].file_id);
   const photo = await storePhoto(`dillerlar/${base}.${mediaType.includes("png") ? "png" : "jpg"}`, bytes, mediaType)
     .catch((err) => (console.error("storePhoto", err), undefined));
-  const original = { photo, text: caption || undefined, from: sender, at: msg.date * 1000 };
+  const original = { photo, text: caption || undefined, from: sender, at: msg.date * 1000, ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}) };
   if (!AUTO_OCR) return void await notifyOwners(`📷 Dillerlar: ${sender} ${when(msg.date)} dagi rasm saqlandi, lekin bot rasm o'qiy olmaydi (ANTHROPIC_API_KEY yo'q).`);
   let r;
   try {

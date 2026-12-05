@@ -286,7 +286,11 @@ Deno.serve(async (req) => {
       case "dealerPhoto": {
         if (typeof body.id !== "string" || !body.id || !sees("dillerlar")) return json({ error: "invalid" }, 400);
         const [row] = await rest(`dealer_entries?id=eq.${encodeURIComponent(body.id)}&select=original`);
-        const path = row?.original?.photo;
+        // The entry's own photo, or a reply screenshot kept with it (only paths stored on that entry).
+        const o = row?.original || {};
+        const path = typeof body.path === "string" && body.path
+          ? ((o.replies || []).some((r: any) => r.photo === body.path) || o.photo === body.path ? body.path : null)
+          : o.photo;
         if (!path) return json({ error: "none", message: "Rasm saqlanmagan." }, 404);
         return json({ ok: true, photo: await photoUrl(path) });
       }
