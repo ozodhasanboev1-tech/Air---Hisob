@@ -775,6 +775,9 @@
     const doubts = new Set(dealers.entries.filter((e) => e.doubt || (e.sum_uzs != null && !e.rate)).map((e) => e.dealer));
     $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, tim, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(tim)}${balCell(uzs)}</tr>`).join('')
       : `<tr><td colspan="4" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
+    // Totals under the list, per column (only the dealers shown).
+    const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+    $('dlFoot').innerHTML = rows.length ? `<tr><td><b>Jami${q ? ' (topilganlar)' : ''}</b><small>${rows.length} ta diller</small></td>${['usd', 'tim', 'uzs'].map((k) => `<td class="r num"><b>${fmt(sum(k))}</b></td>`).join('')}</tr>` : '';
     renderDlFeed();
   }
   function renderDealer() {
@@ -791,11 +794,12 @@
     // Default view: the notebook page of the currency with the most going on.
     if (!dlBookCur || !own.some((e) => e.cur === dlBookCur)) dlBookCur = ['usd', 'tim', 'uzs'].find((c) => own.some((e) => e.cur === c)) || 'usd';
     $('dlView').innerHTML = [['book', '📒 Daftar'], ['cards', 'Batafsil']].map(([v, l]) => `<button type="button" data-dlview="${v}" aria-pressed="${dlView === v}">${l}</button>`).join('');
-    $('dlBook').innerHTML = dlView === 'book' ? dlBookHtml(d, own, ops) : '';
-    $('dlMoves').innerHTML = (dlDraft ? dlEntryFormHtml() : '') + (dlView === 'book' ? '' : list.length ? list.map((e) => dlCard(e, ops, false)).join('') : '<div class="empty"><b>Hali yozuv yo\'q</b>Ostatka, yuk yoki to\'lov qo\'shing.</div>');
+    $('dlBook').innerHTML = (dlDraft && dlView === 'book' ? dlEntryFormHtml() : '') + (dlView === 'book' ? dlBookHtml(d, own, ops) : '');
+    $('dlMoves').innerHTML = (dlDraft && dlView !== 'book' ? dlEntryFormHtml() : '') + (dlView === 'book' ? '' : list.length ? list.map((e) => dlCard(e, ops, false)).join('') : '<div class="empty"><b>Hali yozuv yo\'q</b>Ostatka, yuk yoki to\'lov qo\'shing.</div>');
   }
   // A page like Izzat aka's notebook: one currency, oldest first, every line with the running balance.
   let dlView = 'book', dlBookCur = null;
+  function dlFormInView() { const f = $('dlEntryForm'); if (f) { f.scrollIntoView({ block: 'start', behavior: 'smooth' }); const a = f.querySelector('input[data-de="amount"]:not([hidden])'); if (a) setTimeout(() => a.focus(), 300); } }
   const ddmmyy = (iso) => iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(2, 4);
   function dlBookHtml(d, own, ops) {
     const cur = dlBookCur, op = ops[cur];
@@ -803,7 +807,7 @@
       .sort((a, b) => a.date.localeCompare(b.date) || (a.created_at || 0) - (b.created_at || 0));
     let bal = op ? Number(op.amount) : 0;
     const lines = [];
-    if (op) lines.push(`<tr class="bkopen"><td class="num">${ddmmyy(op.date)}</td><td>Ostatka (daftardan)</td><td class="r num"></td><td class="r num bkbal">${fmt(bal)}</td></tr>`);
+    if (op) lines.push(`<tr class="bkopen" data-dlbk="${esc(op.id)}"><td class="num">${ddmmyy(op.date)}</td><td>Ostatka (daftardan)</td><td class="r num"></td><td class="r num bkbal">${fmt(bal)}</td></tr>`);
     rows.forEach((e) => {
       const wait = e.sum_uzs != null && !e.rate;
       const delta = wait ? 0 : e.kind === 'payment' ? -e.amount : +e.amount;
@@ -934,9 +938,9 @@
   document.querySelector('.dlbtns').addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-dlnew]'); if (!b) return;
     const own = dealers.entries.filter((e) => e.dealer === dlSel);
-    const cur = (own[own.length - 1] || {}).cur || 'usd';
+    const cur = dlView === 'book' && dlBookCur ? dlBookCur : (own[own.length - 1] || {}).cur || 'usd';
     dlDraft = { id: null, dealer: dlSel, kind: b.dataset.dlnew, cur, method: 'naqd', date: today(), amount: 0, note: '' };
-    dlDelAsk = null; renderDealers();
+    dlDelAsk = null; renderDealers(); dlFormInView();
   });
   const pane = $('dealersPane');
   pane.addEventListener('input', (ev) => {
@@ -950,7 +954,13 @@
   });
   pane.addEventListener('click', async (ev) => {
     const bk = ev.target.closest('tr[data-dlbk]');
-    if (bk && !ev.target.closest('button')) { dlView = 'cards'; dlOrig.add(bk.dataset.dlbk); renderDealers(); const el = document.querySelector(`[data-dlorig="${bk.dataset.dlbk}"]`); if (el) el.scrollIntoView({ block: 'center' }); return; }
+    if (bk && !ev.target.closest('button')) {
+      const e = dealers.entries.find((x) => x.id === bk.dataset.dlbk);
+      if (!e) return;
+      if (document.body.classList.contains('viewonly')) { dlView = 'cards'; dlOrig.add(e.id); renderDealers(); const el = document.querySelector(`[data-dlorig="${e.id}"]`); if (el) el.scrollIntoView({ block: 'center' }); return; }
+      dlDraft = { id: e.id, dealer: e.dealer, kind: e.kind, cur: e.cur, method: e.method || 'naqd', date: e.date, amount: Number(e.amount), sum_uzs: e.sum_uzs, rate: e.rate, note: e.note || '' };
+      dlDelAsk = null; renderDealers(); dlFormInView(); return;
+    }
     const c = ev.target.closest('button[data-dlview],button[data-dlbookcur],button[data-dlorig],button[data-dlf],button[data-decur],button[data-demethod],button[data-dledit],button[data-dldel],button[data-dlphoto],button[data-dlopen],button[data-dlfeed],button[data-dlmore]');
     if (!c) return;
     if (c.dataset.dlview) { dlView = c.dataset.dlview; return renderDealers(); }
