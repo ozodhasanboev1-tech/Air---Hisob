@@ -203,3 +203,4 @@ td.over{color:var(--paid)}
 .book .bkitems td{padding-top:0;font-size:12px;color:#44546a}
 .book .bkitems div{display:flex;justify-content:space-between;gap:8px;padding:1px 0;border-bottom:1px dashed #dde6f2}
 .book .bkitems .num{white-space:nowrap}
+#dlFoot td{border-top:2px solid var(--line,#ccc);background:var(--sunk,#f3f5f4)} #dlFoot small{display:block;color:var(--muted)}
