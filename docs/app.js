@@ -818,7 +818,7 @@
         what = `<div>Mol${(e.items || []).length ? ` · ${e.items.length} xil` : e.note ? ': ' + esc(e.note) : ''}</div>`;
         detail = (e.items || []).map((i) => `<div><span>${esc(i.name)}</span><span class="num">${fmt(i.qty)} × ${fmt(i.price)} = <b>${fmt(i.sum || i.qty * i.price)}</b></span></div>`).join('');
       } else if (e.kind === 'payment') {
-        what = `<div>${e.method === 'perechisleniya' ? 'Perechisleniya' : 'Kassa'}${e.sum_uzs != null ? ` <span class="num">${fmt(e.sum_uzs)} so'm${e.rate ? ' ÷ ' + fmt(e.rate) : ' (kurs kutilmoqda)'}</span>` : ''}${o.from ? ` <small>${esc(o.from)}</small>` : ''}</div>`;
+        what = `<div>${e.method === 'perechisleniya' ? 'Perechisleniya' : 'Kassa'}${e.sum_uzs != null ? ` <span class="num">${fmt(e.sum_uzs)} so'm${e.rate ? ' ÷ ' + fmt(e.rate) : ' (kurs/tasdiq kutilmoqda)'}</span>` : ''}${o.from ? ` <small>${esc(o.from)}</small>` : ''}</div>`;
       } else what = `<div>Tuzatish${e.note ? ': ' + esc(e.note) : ''}</div>`;
       const sign = delta < 0 ? '−' : delta > 0 ? '+' : '';
       lines.push(`<tr class="${e.kind}" data-dlbk="${esc(e.id)}"><td class="num">${ddmmyy(e.date)}</td><td>${what}${e.doubt ? `<span class="warn">⚠️ ${esc(e.doubt)}</span>` : ''}</td><td class="r num ${delta < 0 ? 'minus' : 'plus'}">${wait ? 'kurs ?' : sign + fmt(Math.abs(delta))}</td><td class="r num bkbal">${fmt(bal)}</td></tr>${detail ? `<tr class="bkitems" data-dlbk="${esc(e.id)}"><td></td><td colspan="3">${detail}</td></tr>` : ''}`);
@@ -842,7 +842,7 @@
       return `<div class="card${inOp || stale ? ' muted' : ''}">
         <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(e.date)}</span><span class="amt num ${e.kind === 'payment' ? 'minus' : e.kind === 'shipment' ? 'plus' : ''}">${sign}${fmt(amt)} <span class="cur">${CUR[e.cur]}</span></span></div>
         ${e.sum_uzs != null ? `<div class="desc num">${fmt(e.sum_uzs)} so'm ${e.rate ? `÷ kurs ${fmt(e.rate)}` : ''}</div>` : ''}
-        ${e.sum_uzs != null && !e.rate ? '<span class="warn">⏳ Kurs kutilmoqda: Abdurahim shu kunning kursini yozgach dollarga o\'giriladi (yoki kursni o\'zingiz yozing)</span>' : ''}
+        ${e.sum_uzs != null && !e.rate ? '<span class="warn">⏳ Kutilmoqda: shu kunning kursi yozilgach bot sizdan tasdiq so\'raydi, tasdiqlasangiz dollarga o\'girib ayiriladi (yoki kursni o\'zingiz yozing)</span>' : ''}
         ${withDealer ? `<div class="desc"><button type="button" class="linkbtn" data-dlopen="${esc(e.dealer)}">${esc((dealers.list.find((d) => d.id === e.dealer) || {}).name || e.dealer)}</button></div>` : ''}
         <div class="desc">${esc(e.note || '')}<small>${esc([o.from || e.sender, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
         ${dlRun[e.id] ? `<div class="run num">${CUR_NAME[e.cur]}: oldin ${fmt(dlRun[e.id][0])} → endi <b>${fmt(dlRun[e.id][1])}</b> ${CUR[e.cur]}</div>` : ''}
