@@ -305,6 +305,15 @@ async function onButton(q: any) {
   const answer = (text?: string) => tg("answerCallbackQuery", { callback_query_id: q.id, ...(text ? { text } : {}) });
   const data: string = q.data || "";
   const prompt = q.message;
+  if (data.startsWith("prx:") && prompt) {
+    if (!OWNER_IDS.includes(q.from.id)) return void await answer("Ruxsat yo'q");
+    const [, act, date] = data.split(":");
+    const text = act === "ok" ? await applyPrixods(date) : `✖️ ${fmtDay(date)} prixodlari hozircha ayirilmadi. Kurs qayta yozilsa yoki yangi prixod kelsa, yana so'rayman.`;
+    await tg("editMessageText", { chat_id: prompt.chat.id, message_id: prompt.message_id, text: `${prompt.text || ""}
+
+${text}`.slice(-4000) });
+    return void await answer(act === "ok" ? "Ayirildi" : "");
+  }
   if (!data.startsWith("pay:") || !prompt) return void await answer();
   const pressed = (await listFirms()).find((f) => f.id === data.slice(4));
   // The owner, or in a brand group the person who posts for that brand.
@@ -1083,44 +1092,160 @@ async function dealerRates(): Promise<Record<string, number>> {
 }
 const fmtDay = (iso: string) => iso.split("-").reverse().join(".");
 
+// Non-dealer payers (the owner's own accounts, e.g. «Алишер»): their transfers come off the firm only.
+const IGNORE_PAYERS_DEFAULT = ["алишер", "alisher"];
+async function ignoredPayer(payer: string): Promise<boolean> {
+  const m = await getMeta("dealersIgnorePayers").catch(() => null);
+  const list: string[] = Array.isArray(m) ? m : IGNORE_PAYERS_DEFAULT;
+  const n = norm(payer);
+  return !!n && list.some((x) => norm(x) && n.includes(norm(x)));
+}
+// «Доктор-Фреш» → doctor, «Тимсон» → timson, «Air/Айр» → air.
+function prixodFirm(text: string, firms: Firm[]): Firm | null {
+  const id = TIMSON_RE.test(text) ? "timson" : /(доктор|doctor|doktor)/i.test(text) ? "doctor" : /(^|[^\p{L}])(air|айр|эйр)([^\p{L}]|$)/iu.test(text) ? "air" : "";
+  return firms.find((f) => f.id === id) || firms.find((f) => text && norm(text).includes(norm(f.name))) || null;
+}
+
+// Each «Prixod» is kept as meta row prx-<msg id> = Prixod record. Nothing is taken off until the owner
+// presses «Tasdiqlash» on that day's list, which the bot sends once the day's kurs is known.
+type PrixodRec = {
+  date: string; sum: number; firmText: string; firmId: string | null; payer: string; bankPayer: string;
+  dealer: string | null; cur: Cur; status: "pending" | "done"; rate: number | null; amount: number; at: number; from: string;
+};
+const prxKey = (id: string) => `prx-${id}`;
+async function prixodsOf(date: string): Promise<{ id: string; r: PrixodRec }[]> {
+  const rows: any[] = await rest(`meta?key=like.prx-*&value->>date=eq.${date}&select=key,value`);
+  return rows.map((x) => ({ id: String(x.key).slice(4), r: x.value as PrixodRec }));
+}
+
 async function dealerPrixod(msg: any, text: string, edited: boolean) {
   const id = docId(msg.chat.id, msg.message_id);
   const [old] = await rest(`dealer_entries?id=eq.${id}&select=*`);
+  const oldRec: PrixodRec | null = (await rest(`meta?key=eq.${prxKey(id)}&select=value`))[0]?.value || null;
   const p = parsePrixod(text);
   if (!p) {
-    if (old) {
-      await deleteDealerEntries(id);
-      await notifyOwners(`✏️ Dillerlar: prixod xabari o'zgartirildi va endi o'qilmayapti. Oldingi yozuv (${old.dealer}, ${fmt(Number(old.sum_uzs))} so'm) o'chirildi.`);
+    if (old || oldRec) {
+      await undoPrixod(id, oldRec);
+      await notifyOwners(`✏️ Dillerlar: prixod xabari o'zgartirildi va endi o'qilmayapti. Oldingi yozuv (${oldRec?.payer || old?.dealer}, ${fmt(Number(oldRec?.sum || old?.sum_uzs))} so'm) olib tashlandi.`);
     } else {
       await notifyOwners(`❓ Dillerlar: Prixod xabarini o'qiy olmadim:\n«${text.slice(0, 400)}»\nKerak bo'lsa ilovada qo'lda kiriting.`);
     }
     return;
   }
-  const dealers = await listDealers();
-  const payer = p.payer || "Noma'lum (prixod)";
-  const { dealer, isNew, sure } = await dealerFor(payer, dealers);
   const date = p.date || tashkentDate(msg.date);
+  const firms = await listFirms();
+  const firm = prixodFirm(p.firm, firms);
   const cur: Cur = TIMSON_RE.test(p.firm) ? "tim" : "usd";  // money that went to Timson pays off the Timson debt
-  const rate = (await dealerRates())[date] || null;
-  const amount = rate ? roundUsd(p.sum / rate) : 0;
-  const doubt = !p.payer ? "kimdan tushgani yozilmagan" : isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${p.payer}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
-  const prev = old?.original;
-  const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
-  await upsertDealerEntry({
-    id, dealer: dealer.id, cur, kind: "payment", method: "perechisleniya", date, amount, sum_uzs: p.sum, rate, firm: p.firm,
-    note: [`Prixod ${p.firm}`.trim(), p.bankPayer].filter(Boolean).join(" · ").slice(0, 300), doubt, source: "telegram", sender: who(msg.from || {}),
-    original: { text, from: who(msg.from || {}), at: msg.date * 1000, ...(rate ? { autoRate: true } : {}),
-      ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
-    created_at: old?.created_at ?? msg.date * 1000,
-  });
-  await react(msg);
-  const head = `🏦 Dillerlar, perechisleniya${edited && old ? " (o'zgartirildi)" : ""}: ${dealer.name}, ${fmt(p.sum)} so'm${p.firm ? ` → ${p.firm}` : ""}, ${fmtDay(date)}.`;
-  const warn = doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada tuzating.` : "";
-  if (rate) {
-    await notifyOwners(`${head}\nKurs ${fmt(rate)}.\n${await dealerState(dealer.id, cur, id)}${warn}`);
-  } else {
-    await notifyOwners(`${head}\n${fmtDay(date)} kursi hali yo'q, kurs kelganda dollarga o'girib ayiraman.${warn}`);
+  const notDealer = await ignoredPayer(p.payer);
+  let dealer: Dealer | null = null, doubt: string | null = null;
+  if (!notDealer) {
+    const dealers = await listDealers();
+    const f = await dealerFor(p.payer || "Noma'lum (prixod)", dealers);
+    dealer = f.dealer;
+    doubt = !p.payer ? "kimdan tushgani yozilmagan" : f.isNew ? `yangi diller «${dealer.name}» ochildi` : !f.sure ? `«${p.payer}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
   }
+  const same = oldRec && oldRec.status === "done" && oldRec.sum === p.sum && oldRec.date === date && oldRec.dealer === (dealer?.id || null) &&
+    oldRec.firmId === (firm?.id || null) && oldRec.cur === cur;
+  // A changed post starts over: whatever was taken off for it is put back and it waits for confirmation again.
+  if (oldRec && !same) await undoPrixod(id, oldRec, !!dealer);
+  else if (old && !dealer) await deleteDealerEntries(id);
+  const rec: PrixodRec = same ? { ...oldRec!, bankPayer: p.bankPayer, firmText: p.firm, payer: p.payer } : {
+    date, sum: p.sum, firmText: p.firm, firmId: firm?.id || null, payer: p.payer, bankPayer: p.bankPayer, dealer: dealer?.id || null,
+    cur, status: "pending", rate: null, amount: 0, at: msg.date * 1000, from: who(msg.from || {}),
+  };
+  await setMeta(prxKey(id), rec);
+  if (dealer) {
+    const prev = old?.original;
+    const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
+    await upsertDealerEntry({
+      id, dealer: dealer.id, cur, kind: "payment", method: "perechisleniya", date, amount: same ? rec.amount : 0, sum_uzs: p.sum,
+      rate: same ? rec.rate : null, firm: p.firm,
+      note: [`Prixod ${p.firm}`.trim(), p.bankPayer].filter(Boolean).join(" · ").slice(0, 300), doubt, source: "telegram", sender: who(msg.from || {}),
+      original: { text, from: who(msg.from || {}), at: msg.date * 1000, ...(same ? { autoRate: true } : {}),
+        ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
+      created_at: old?.created_at ?? msg.date * 1000,
+    });
+  }
+  await react(msg);
+  if (same) return;
+  const whom = dealer ? dealer.name : `${p.payer || "?"} (diller emas, faqat firmadan ayiriladi)`;
+  const head = `🏦 Prixod${edited && (old || oldRec) ? " (o'zgartirildi)" : ""}: ${fmt(p.sum)} so'm, ${fmtDay(date)}\nFirma: ${firm ? firm.name : `«${p.firm || "?"}» — qaysi firma ekanini topa olmadim`}\nKimdan: ${whom}`;
+  const warn = doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada tuzating.` : "";
+  const rate = (await dealerRates())[date];
+  await notifyOwners(`${head}${warn}\n${rate ? `${fmtDay(date)} kursi ${fmt(rate)} — tasdiqlash uchun ro'yxat alohida keladi.` : `${fmtDay(date)} kursi hali yo'q. Kurs kelganda shu kunning prixodlarini sizga ro'yxat qilib yuboraman, tasdiqlaganingizdan keyin ayiraman.`}`);
+  if (rate) await askPrixods(date, rate);
+}
+
+// Put back what a confirmed prixod took off (firm entry deleted, dealer entry reset to waiting).
+async function undoPrixod(id: string, rec: PrixodRec | null, keepDealerRow = false) {
+  await deleteEntry(prxKey(id)).catch(() => {});
+  if (!keepDealerRow) await deleteDealerEntries(id);
+  if (rec) await rest(`meta?key=eq.${prxKey(id)}`, { method: "DELETE" }).catch(() => {});
+}
+
+// The day's list for the owner, with «Tasdiqlash». Includes confirmed ones whose kurs has since changed.
+async function askPrixods(date: string, rate: number, was?: number) {
+  const list = (await prixodsOf(date)).filter(({ r }) => r.status === "pending" || (r.rate != null && r.rate !== rate));
+  if (!list.length) return false;
+  const firms = await listFirms();
+  const dealers = await listDealers();
+  const lines = list.map(({ r }) => {
+    const f = firms.find((x) => x.id === r.firmId)?.name || `«${r.firmText || "?"}» (firma topilmadi)`;
+    const d = r.dealer ? dealers.find((x) => x.id === r.dealer)?.name || r.dealer : `${r.payer || "?"} — diller emas`;
+    const again = r.status === "done" ? ` (oldin ${fmt(r.rate!)} bilan yozilgan, qayta hisoblanadi)` : "";
+    return `• ${f} ← ${d}: ${fmt(r.sum)} so'm ÷ ${fmt(rate)} = ${fmt(roundUsd(r.sum / rate))} $${r.cur === "tim" ? " (Timson)" : ""}${again}`;
+  });
+  const head = was && was !== rate ? `💱 ${fmtDay(date)} kursi ${fmt(was)} → ${fmt(rate)} ga o'zgardi.` : `💱 ${fmtDay(date)} kursi ${fmt(rate)}.`;
+  const text = `${head}\nShu kunning prixodlari:\n${lines.join("\n")}\n\nTasdiqlasangiz firmadan ham, dillerdan ham ayiraman.`;
+  for (const chat_id of OWNER_IDS) {
+    await tg("sendMessage", {
+      chat_id, text,
+      reply_markup: { inline_keyboard: [[{ text: "✅ Tasdiqlash", callback_data: `prx:ok:${date}` }, { text: "✖️ Hozir emas", callback_data: `prx:no:${date}` }]] },
+    }).catch(() => {});
+  }
+  return true;
+}
+
+async function applyPrixods(date: string): Promise<string> {
+  const rate = (await dealerRates())[date];
+  if (!rate) return `${fmtDay(date)} kursi topilmadi, hech narsa ayirilmadi.`;
+  const list = (await prixodsOf(date)).filter(({ r }) => r.status === "pending" || (r.rate != null && r.rate !== rate));
+  if (!list.length) return `${fmtDay(date)}: tasdiqlanadigan prixod qolmagan.`;
+  const firms = await listFirms();
+  const dealers = await listDealers();
+  const out: string[] = [];
+  for (const { id, r } of list) {
+    const amount = roundUsd(r.sum / rate);
+    const firm = firms.find((x) => x.id === r.firmId);
+    const parts: string[] = [];
+    if (firm) {
+      // The owner may have typed the same transfer into the app already: same firm, day and so'm.
+      const dup: any[] = await rest(`entries?firm=eq.${firm.id}&kind=eq.payment&date=eq.${date}&sum_uzs=eq.${r.sum}&id=neq.${prxKey(id)}&select=id`);
+      if (dup.length) parts.push(`${firm.name}: ilovada shu summa allaqachon bor, qayta yozilmadi`);
+      else {
+        await upsertEntry({
+          id: prxKey(id), firm: firm.id, kind: "payment", method: "perechisleniya", date, amount, sumUzs: r.sum, rate,
+          note: `Prixod: ${r.payer || "?"}${r.bankPayer ? ` · ${r.bankPayer}` : ""}`.slice(0, 300),
+          createdAt: r.at, source: "telegram", sender: r.from,
+        });
+        parts.push(`${firm.name} −${fmt(amount)} $`);
+      }
+    } else parts.push(`firma «${r.firmText || "?"}» topilmadi, firmaga yozilmadi`);
+    if (r.dealer) {
+      const [row] = await rest(`dealer_entries?id=eq.${encodeURIComponent(id)}&select=original`);
+      if (row && !row.original?.editedInAppAt) {
+        await rest(`dealer_entries?id=eq.${encodeURIComponent(id)}`, {
+          method: "PATCH", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ rate, amount, original: { ...(row.original || {}), autoRate: true }, updated_at: new Date().toISOString() }),
+        });
+        const name = dealers.find((d) => d.id === r.dealer)?.name || r.dealer;
+        parts.push(`${name}:\n${await dealerState(r.dealer, r.cur, id)}`);
+      } else if (row) parts.push("diller yozuvi ilovada qo'lda o'zgartirilgan, tegmadim");
+    }
+    await setMeta(prxKey(id), { ...r, status: "done", rate, amount });
+    out.push(`• ${fmt(r.sum)} so'm = ${fmt(amount)} $ · ${parts.join(" · ")}`);
+  }
+  return `✅ ${fmtDay(date)} prixodlari ayirildi (kurs ${fmt(rate)}):\n${out.join("\n")}`;
 }
 
 async function dealerKurs(msg: any, text: string, edited: boolean) {
@@ -1132,23 +1257,7 @@ async function dealerKurs(msg: any, text: string, edited: boolean) {
   rates[date] = k.rate;
   await setMeta("dealerRates", rates);
   await react(msg);
-  // Transfers of that day still waiting, plus ones converted earlier by the bot (if the kurs was corrected).
-  const rows: any[] = await rest(`dealer_entries?method=eq.perechisleniya&date=eq.${date}&sum_uzs=not.is.null&select=*`);
-  const todo = rows.filter((r) => r.rate == null || (r.original?.autoRate && !r.original?.editedInAppAt && Number(r.rate) !== k.rate));
-  const lines: string[] = [];
-  const dealers = await listDealers();
-  for (const r of todo) {
-    const amount = roundUsd(Number(r.sum_uzs) / k.rate);
-    await rest(`dealer_entries?id=eq.${encodeURIComponent(r.id)}`, {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ rate: k.rate, amount, original: { ...(r.original || {}), autoRate: true }, updated_at: new Date().toISOString() }),
-    });
-    const name = dealers.find((d) => d.id === r.dealer)?.name || r.dealer;
-    lines.push(`• ${name}: ${fmt(Number(r.sum_uzs))} so'm ÷ ${fmt(k.rate)} = ${money(amount, r.cur)}\n${await dealerState(r.dealer, r.cur, r.id)}`);
-  }
-  if (!lines.length && !(edited || was)) return;
-  const head = was && was !== k.rate ? `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(was)} → ${fmt(k.rate)} ga o'zgardi.` : `💱 Dillerlar: ${fmtDay(date)} kursi ${fmt(k.rate)}.`;
-  await notifyOwners(lines.length ? `${head}\nPerechisleniyalar dollarga o'girildi:\n${lines.join("\n")}` : `${head} Shu kunga kutayotgan perechisleniya yo'q.`);
+  await askPrixods(date, k.rate, was);
 }
 
 async function dealerReply(msg: any, rows: any[]) {
