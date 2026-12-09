@@ -13,7 +13,7 @@ import {
 import { downloadFile, send, tg } from "../_shared/telegram.ts";
 import { bytesToBase64, hasOcrKey, INVOICE_HINT, ocrErrorText, readListPhoto } from "../_shared/ocr.ts";
 import { canonical, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf } from "../_shared/sklad.ts";
-import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment } from "../_shared/parse.ts";
+import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment, unreadLines } from "../_shared/parse.ts";
 import {
   balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
   parseKurs, parsePrixod, TIMSON_RE, readDealerPhoto, upsertDealerEntry,
@@ -434,9 +434,13 @@ async function shipment(msg: any, text: string, firm: Firm, edited = false): Pro
     ? (await rest(`entries?or=(id.eq.${base},id.like.${base}-*)&select=*&order=created_at.asc`)).map(rowToEntry)
     : [];
   const lists = parseShipments(text);
+  // Lines with numbers the parser could not read: never dropped silently (09.12 a whole post was lost).
+  const unread = unreadLines(text);
   if (!lists.length) {
     if (before.length) {
       await notifyOwners(`✏️ «${firm.name}»: ${who(from)} ${when(msg.date)} dagi yuk xabarini o'zgartirdi, endi u yuk ro'yxatiga o'xshamaydi:\n«${text}»\n\nYozuv o'zgarmadi. Kerak bo'lsa ilovada tuzating yoki o'chiring.`);
+    } else if (/\d/.test(text)) {
+      await notifyOwners(`⚠️ «${firm.name}»: ${who(from)} ${when(msg.date)} dagi xabarini yuk sifatida o'qiy olmadim, hisobga yozilmadi:\n«${text}»\n\nBu yuk bo'lsa, ilovada qo'shing yoki Claude'ga ayting.`);
     }
     return false;
   }
@@ -483,6 +487,26 @@ async function shipment(msg: any, text: string, firm: Firm, edited = false): Pro
   }
   // The post now holds fewer lists than before: drop the shipments it no longer has.
   for (const b of before) if (!ids.includes(b.id)) await deleteEntry(b.id);
+
+  if (unread.length) {
+    await notifyOwners(`⚠️ «${firm.name}»: ${who(from)} ${when(msg.date)} dagi yukda bu qatorlarni tushunmadim, ular hisobga kirmadi:\n`
+      + unread.map((l) => `• ${l}`).join("\n") + `\n\nXabar: «${text}»\nKerak bo'lsa ilovada tuzating yoki Claude'ga ayting.`);
+  }
+  // Products with no price yet (e.g. «Osvejitel (dona)», loose pieces): added to the firm's price list
+  // at 0 so they show in «Tovarlar», and the owner is asked for the price. Setting it in the app
+  // fills these shipments in.
+  const noPrice = [...new Set(lists.flatMap((l) => l.items).map((it) => it.name).filter((n) => !(prices[norm(n)] > 0)))];
+  if (noPrice.length) {
+    const fp = { ...(firm.prices || {}) };
+    let added = false;
+    for (const n of noPrice) {
+      const key = n.toLowerCase().replace(/\s+/g, " ").trim();
+      if (!Object.keys(fp).some((k) => norm(k) === norm(key))) { fp[key] = 0; added = true; }
+    }
+    if (added) await updateFirm(firm.id, { prices: fp }).catch((e) => console.error("prices", e));
+    await notifyOwners(`💲 «${firm.name}»: ${noPrice.join(", ")} narxi yo'q, shu yuk narxsiz yozildi.\n`
+      + `Narxini ilovada «Tovarlar» bo'limida qo'ying (dona uchun — bir dona narxi), yuk o'zi qayta hisoblanadi.`);
+  }
 
   if (edited) {
     const was = before.reduce((s, b) => s + (b.total || 0), 0);

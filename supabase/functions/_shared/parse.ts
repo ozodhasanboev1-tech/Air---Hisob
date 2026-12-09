@@ -30,9 +30,48 @@ export function parseAmount(raw: string): number {
 // Doctor (typed): "Мухиддин 3.10.26\n750х - 10\n..." possibly several lists, each headed by a name and date.
 export type ShipmentList = { note: string; date: string | null; items: { name: string; qty: number }[] };
 
+// Loose pieces (single items) are counted as a product of their own, «<name> (dona)», with its own price.
+export const DONA = " (dona)";
+const UNIT_K = "k|к|kor|кор|karobka|коробка|korobka";
+const UNIT_DONA = "dona|дона|донa";
+const QTY = "(\\d[\\d\\s.,]*?)";
+
 const DATE_RE = /(\d{1,2})[./](\d{1,2})[./](\d{2,4})/;
 
-export function parseShipments(text: string): ShipmentList[] {
+// Lines of a list that hold numbers but could not be read as «name - qty»: the bot shows them to the
+// owner instead of dropping them silently (09.12: «Osvejitel - 190 k 4 dona» was lost this way).
+export function unreadLines(text: string): string[] {
+  const out: string[] = [];
+  parseShipments(text, out);
+  return out;
+}
+
+// «Osvejitel - 190 k 4 dona» -> Osvejitel 190 (korobka) + «Osvejitel (dona)» 4.
+function parseItemLine(line: string): { name: string; qty: number }[] | null {
+  const sep = "[\\s:=\\-–—]+";
+  const both = line.match(new RegExp(`^(.*?)${sep}${QTY}\\s*(?:${UNIT_K})\\.?[\\s,+]+${QTY}\\s*(?:${UNIT_DONA})\\.?\\s*$`, "iu"));
+  if (both && both[1].trim()) {
+    const name = both[1].replace(/[\s:=\-–—]+$/, "").trim();
+    const k = parseAmount(both[2]), d = parseAmount(both[3]);
+    const items = [];
+    if (k > 0) items.push({ name, qty: k });
+    if (d > 0) items.push({ name: name + DONA, qty: d });
+    if (items.length) return items;
+  }
+  const dona = line.match(new RegExp(`^(.*?)${sep}${QTY}\\s*(?:${UNIT_DONA})\\.?\\s*$`, "iu"));
+  if (dona && dona[1].trim()) {
+    const d = parseAmount(dona[2]);
+    if (d > 0) return [{ name: dona[1].replace(/[\s:=\-–—]+$/, "").trim() + DONA, qty: d }];
+  }
+  const m = line.match(/^(.*?)[\s:=\-–—]+(\d[\d\s.,]*)\s*(k|к|ta|та|шт|kor|кор|karobka|коробка)?\.?\s*$/iu);
+  if (m && m[1].trim()) {
+    const qty = parseAmount(m[2]);
+    if (qty > 0) return [{ name: m[1].replace(/[\s:=\-–—]+$/, "").trim(), qty }];
+  }
+  return null;
+}
+
+export function parseShipments(text: string, unread?: string[]): ShipmentList[] {
   const lists: ShipmentList[] = [];
   let cur: ShipmentList = { note: "", date: null, items: [] };
   const dest: string[] = [];
@@ -56,14 +95,12 @@ export function parseShipments(text: string): ShipmentList[] {
       };
       continue;
     }
-    const m = line.match(/^(.*?)[\s:=\-–—]+(\d[\d\s.,]*)\s*(k|к|ta|та|шт|kor|кор|karobka|коробка)?\.?\s*$/iu);
-    if (m && m[1].trim()) {
-      const qty = parseAmount(m[2]);
-      if (qty > 0) {
-        cur.items.push({ name: m[1].replace(/[\s:=\-–—]+$/, "").trim(), qty });
-        continue;
-      }
+    const its = parseItemLine(line);
+    if (its) {
+      cur.items.push(...its);
+      continue;
     }
+    if (/\d/.test(line)) unread?.push(line);
     if (!/\d/.test(line)) {
       if (cur.items.length && !cur.date) { close(); cur = { note: "", date: null, items: [] }; dest.length = 0; }
       if (!cur.date) dest.push(line);
