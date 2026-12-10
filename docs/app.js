@@ -615,7 +615,7 @@
       return `<div class="card">
         <div class="top"><span class="when num"><span class="tag ${cls}">${label}</span>${fmtDate(d.date)}</span><span class="amt num">${(adj ? signed : fmt)((d.items || []).reduce((a, i) => a + (Number(i.qty) || 0), 0))} k</span></div>
         <div class="desc">${esc(d.kind === 'in' ? 'Prixod' : adj ? (d.party || 'Qo\'lda tuzatish') : (d.party || 'mijoz yozilmagan'))}<small>${esc([o.from, t, o.editedAt || o.editedInAppAt ? 'o\'zgartirilgan' : ''].filter(Boolean).join(' · '))}</small></div>
-        <ul>${(d.items || []).map((i) => `<li>${esc(i.sku)} — <span class="num">${(adj ? signed : fmt)(i.qty)} k</span>${i.doubt ? ` <span class="warn">⚠️ ${esc(i.doubt)}</span>` : ''}</li>`).join('')}</ul>
+        <ul>${(d.items || []).map((i) => `<li>${esc(i.sku)} — <span class="num">${(adj ? signed : fmt)(i.qty)} k</span>${i.doubt ? ` <span class="warn">⚠️ ${esc(i.doubt)}</span>` : ''}${i.ask ? ' <span class="warn">❓ tovar tanlanmagan (botda so\'raldi)</span>' : ''}</li>`).join('')}</ul>
         ${early ? '<span class="warn">Sana ostatkadan oldin, qoldiqqa qo\'shilmagan</span>' : ''}
         ${doubts.length ? '<span class="warn">Rasmdagi raqamni tekshiring</span>' : ''}
         ${o.text ? `<details><summary class="example">💬 Asli</summary><div class="orig"><pre>${esc(o.text)}</pre></div></details>` : ''}
