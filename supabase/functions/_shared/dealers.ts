@@ -143,6 +143,33 @@ const UZS_MARK_RE = /(^|[^\p{L}])(şa|sa|s\.a|ша|са|leaf|лиф|лиеф|so'
 export const TIMSON_RE = /(timson|тимсон|timsan|тимсан)/i;
 const USD_MARK_RE = /(\$|dollar|доллар|usd)/i;
 
+// ---------- kassa to a firm ----------
+// A kassa written to a firm's name («Air time (Санжар ака) Касса 65000», «Morfose (Расулга берилди) Касса»,
+// «Иззат ва Облист Доктор Фреш Касса») is cash handed to that firm, not a dealer (owner, 08.12 and 10.12).
+// Spellings in Latin and Cyrillic, with suffixes (Morfozga, Айрга) and small typos. SA/LEAF are so'm marks, not firms.
+const FIRM_WORDS: Record<string, string[]> = {
+  air: ["air", "айр", "эйр", "эир", "аир", "eyr"],
+  doctor: ["doctor", "doktor", "доктор", "фреш", "fresh"],
+  morfose: ["morfose", "morfoz", "морфоз", "морфос", "морфозе", "morfoza"],
+  timson: ["timson", "тимсон", "timsan", "тимсан"],
+  ojifu: ["ojifu", "ожифу"],
+  omay: ["omay", "омай"],
+};
+const SUFFIX = /^(ga|ka|dan|ni|ning|niki|ning|da)$/;
+export function kassaFirmId(name: string, firms: { id: string; name: string; aliases?: string[] | null }[]): string | null {
+  const words = nameWords(name);
+  if (!words.length) return null;
+  for (const f of firms) {
+    if (f.id === "sa") continue;
+    const keys = [...(FIRM_WORDS[f.id] || []), f.name, ...(f.aliases || [])].flatMap((x) => nameWords(x)).filter((k) => k.length >= 3);
+    for (const w of words) for (const k of keys) {
+      if (w === k || (w.startsWith(k) && SUFFIX.test(w.slice(k.length)))) return f.id;
+      if (k.length >= 5 && w.length >= 5 && close(w, k)) return f.id;
+    }
+  }
+  return null;
+}
+
 export type Kassa = { date: string | null; name: string; amount: number; cur: Cur; mark: string };
 // One cash post can hold one payment. The dealer's name is everything between the date and "Kassa".
 export function parseKassa(text: string): Kassa | null {
@@ -154,11 +181,13 @@ export function parseKassa(text: string): Kassa | null {
   const after = flat.slice(k).replace(KASSA_RE, " ");
   const nums = [...after.matchAll(/\d[\d\s.,]*/g)].map((m) => m[0].trim().replace(/[.,]$/, ""));
   const amount = nums.length ? parseAmount(nums[nums.length - 1]) : null;
-  if (before.replace(/[^\p{L}]/gu, "").length < 2 || !amount) return null;
+  // «Тимсон Касса 5000» alone: cash to the Timson firm (with a dealer's name Timson only marks the currency).
+  const name = before.replace(/[^\p{L}]/gu, "").length < 2 && TIMSON_RE.test(flat.slice(0, k)) ? "Тимсон" : before;
+  if (name.replace(/[^\p{L}]/gu, "").length < 2 || !amount) return null;
   const markM = after.match(UZS_MARK_RE);
   const somish = !USD_MARK_RE.test(after) && (!!markM || amount >= 100000);
   const cur: Cur = somish ? "uzs" : TIMSON_RE.test(flat) ? "tim" : "usd";
-  return { date, name: before, amount, cur, mark: markM ? markM[2] : "" };
+  return { date, name, amount, cur, mark: markM ? markM[2] : "" };
 }
 
 // ---------- bank prixod and kurs ----------
