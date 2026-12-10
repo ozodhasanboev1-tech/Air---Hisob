@@ -15,7 +15,7 @@ import { bytesToBase64, hasOcrKey, INVOICE_HINT, ocrErrorText, readListPhoto } f
 import { canonical, exactSku, fuzzySku, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf } from "../_shared/sklad.ts";
 import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment, unreadLines } from "../_shared/parse.ts";
 import {
-  balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
+  balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, kassaFirmId, Kassa, listDealerEntries, listDealers, matchDealer, parseKassa,
   parseKurs, parsePrixod, TIMSON_RE, readDealerPhoto, upsertDealerEntry,
 } from "../_shared/dealers.ts";
 
@@ -313,6 +313,12 @@ async function onButton(q: any) {
 
 ${text}`.slice(-4000) });
     return void await answer(act === "ok" ? "Ayirildi" : "");
+  }
+  if (data.startsWith("kq:") && prompt) {
+    if (!OWNER_IDS.includes(q.from.id)) return void await answer("Ruxsat yo'q");
+    const text = await answerKassaWho(data);
+    await tg("editMessageText", { chat_id: prompt.chat.id, message_id: prompt.message_id, text: `${prompt.text || ""}\n\n${text}`.slice(-4000) });
+    return void await answer("Saqlandi");
   }
   if (data.startsWith("sku:") && prompt) {
     if (!OWNER_IDS.includes(q.from.id)) return void await answer("Ruxsat yo'q");
@@ -1164,12 +1170,25 @@ async function dealersPost(msg: any, cfg: any, edited: boolean) {
     }
     return;
   }
-  if (FIRM_KASSA_RE.test(k.name)) {
+  // Written to a firm's name (Air, Doctor/Фреш, Morfose, Timson…): cash to that firm, never a new dealer.
+  const firmId = kassaFirmId(k.name, await listFirms());
+  if (firmId) {
     if (old) await deleteDealerEntries(id);
-    return void await firmKassa(msg, text, k, edited);
+    await rest(`meta?key=eq.${kqKey(id)}`, { method: "DELETE" }).catch(() => {});
+    return void await firmKassa(msg, text, k, edited, firmId);
   }
   const dealers = await listDealers();
-  const { dealer, isNew, sure } = await dealerFor(k.name, dealers);
+  const m = matchDealer(k.name, dealers);
+  const was = old && dealers.find((d) => d.id === old.dealer);
+  // A name that is no dealer and no firm: ask the owner instead of opening a new dealer.
+  if (!m && !was) return void await askKassaWho(msg, text, k, edited);
+  await bookDealerKassa(msg, text, k, old, edited, m ? await dealerFor(k.name, dealers) : { dealer: was as Dealer, isNew: false, sure: true });
+}
+
+async function bookDealerKassa(msg: any, text: string, k: Kassa, old: any, edited: boolean, f: { dealer: Dealer; isNew: boolean; sure: boolean }) {
+  const from = msg.from || {};
+  const id = docId(msg.chat.id, msg.message_id);
+  const { dealer, isNew, sure } = f;
   const prev = old?.original;
   const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
   const doubt = isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${k.name}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
@@ -1360,14 +1379,13 @@ async function applyPrixods(date: string): Promise<string> {
   return `✅ ${fmtDay(date)} ayirildi${rate ? ` (kurs ${fmt(rate)})` : ""}:\n${out.join("\n")}${left}`;
 }
 
-// «8.12.26 Иззат ва Облист Доктор Фреш Касса 100000»: cash handed to a firm (Doctor), not a dealer.
-// Dollars unless so'm is written (owner, 08.12). It joins the same confirmation list as the bank
-// prixods and comes off the firm only.
-const FIRM_KASSA_RE = /(доктор|doctor|doktor|фреш|fresh)/i;
+// «8.12.26 Иззат ва Облист Доктор Фреш Касса 100000», «Air time Касса 65000», «Morfose (Расулга берилди) Касса
+// 150000+10%=165 000»: cash handed to a firm, not a dealer. Dollars unless so'm is written (owner, 08.12).
+// It joins the same confirmation list as the bank prixods and comes off the firm only.
 const SOM_WORD_RE = /(so'?m|сўм|сум|сом)(?![\p{L}])/iu;
-async function firmKassa(msg: any, text: string, k: { date: string | null; name: string; amount: number }, edited: boolean) {
+async function firmKassa(msg: any, text: string, k: { date: string | null; name: string; amount: number }, edited: boolean, firmId: string) {
   const id = docId(msg.chat.id, msg.message_id);
-  const firm = prixodFirm("доктор", await listFirms());
+  const firm = (await listFirms()).find((f) => f.id === firmId) || null;
   const date = k.date || tashkentDate(msg.date);
   const oldRec: PrixodRec | null = (await rest(`meta?key=eq.${prxKey(id)}&select=value`))[0]?.value || null;
   const uzs = SOM_WORD_RE.test(text);
@@ -1382,6 +1400,45 @@ async function firmKassa(msg: any, text: string, k: { date: string | null; name:
   const rate = (await dealerRates())[date] || null;
   await notifyOwners(`💵 Kassa firmaga${edited && oldRec ? " (o'zgartirildi)" : ""}: ${k.name}, ${uzs ? `${fmt(k.amount)} so'm` : `${fmt(k.amount)} $`}, ${fmtDay(date)}. Dillerga yozilmaydi, faqat ${firm?.name || "firma"}dan ayiriladi.${uzs && !rate ? `\n${fmtDay(date)} kursi hali yo'q, kurs kelganda tasdiq so'rayman.` : ""}`);
   if (!uzs || rate) await askPrixods(date, rate);
+}
+
+// ---- a kassa whose name is neither a known dealer nor a firm: the owner decides ----
+const kqKey = (id: string) => `kq-${id}`;
+type KassaQ = { text: string; k: Kassa; edited: boolean; msg: { chat: { id: number }; message_id: number; date: number; edit_date?: number; from: any } };
+async function askKassaWho(msg: any, text: string, k: Kassa, edited: boolean) {
+  const id = docId(msg.chat.id, msg.message_id);
+  await setMeta(kqKey(id), {
+    text, k, edited, msg: { chat: { id: msg.chat.id }, message_id: msg.message_id, date: msg.date, edit_date: msg.edit_date, from: msg.from || {} },
+  } as KassaQ);
+  const firms = (await listFirms()).filter((f) => f.id !== "sa");
+  const rows: any[] = [[{ text: `🆕 Yangi diller «${k.name.slice(0, 30)}»`, callback_data: `kq:${id}:new` }]];
+  for (let i = 0; i < firms.length; i += 3) {
+    rows.push(firms.slice(i, i + 3).map((f) => ({ text: `🏢 ${f.name} kassasi`, callback_data: `kq:${id}:f:${f.id}` })));
+  }
+  rows.push([{ text: "✖️ Yozilmasin", callback_data: `kq:${id}:x` }]);
+  for (const o of OWNER_IDS) {
+    await send(o, `❓ Kassa (${who(msg.from || {})}): «${k.name}» — ${money(k.amount, k.cur)}, ${fmtDay(k.date || tashkentDate(msg.date))}.
+Bunday diller ham, firma ham topilmadi. Bu yangi dillermi yoki firmaga naqd kassami?
+«${text.slice(0, 300)}»`, undefined,
+      { reply_markup: { inline_keyboard: rows } }).catch(() => {});
+  }
+}
+async function answerKassaWho(data: string): Promise<string> {
+  const [, id, act, firmId] = data.split(":");
+  const q: KassaQ | null = (await rest(`meta?key=eq.${kqKey(id)}&select=value`))[0]?.value || null;
+  if (!q) return "Bu savolga allaqachon javob berilgan.";
+  await rest(`meta?key=eq.${kqKey(id)}`, { method: "DELETE" }).catch(() => {});
+  if (act === "x") return "✖️ Yozilmadi.";
+  if (act === "f") {
+    const firm = (await listFirms()).find((f) => f.id === firmId);
+    await firmKassa(q.msg, q.text, q.k, q.edited, firmId);
+    return `🏢 ${firm?.name || firmId} kassasi deb yozildi, tasdiq ro'yxatida chiqadi.`;
+  }
+  const [old] = await rest(`dealer_entries?id=eq.${id}&select=*`);
+  const dealers = await listDealers();
+  const d = matchDealer(q.k.name, dealers)?.dealer || await createDealer(q.k.name.trim().replace(/\s+/g, " "));
+  await bookDealerKassa(q.msg, q.text, q.k, old, q.edited, { dealer: d, isNew: false, sure: true });
+  return `🆕 «${d.name}» dilleriga yozildi.`;
 }
 
 async function dealerKurs(msg: any, text: string, edited: boolean) {
