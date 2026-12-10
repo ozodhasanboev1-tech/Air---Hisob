@@ -12,7 +12,7 @@ import {
 } from "../_shared/db.ts";
 import { downloadFile, send, tg } from "../_shared/telegram.ts";
 import { bytesToBase64, hasOcrKey, INVOICE_HINT, ocrErrorText, readListPhoto } from "../_shared/ocr.ts";
-import { canonical, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf } from "../_shared/sklad.ts";
+import { canonical, exactSku, fuzzySku, itemsText, KIND_LABEL, parseSklad, SkladDoc, skuKey, stockOf } from "../_shared/sklad.ts";
 import { BALANCE_RE, CANCEL_RE, norm, parseCancel, parsePayment, parseShipments, Payment, unreadLines } from "../_shared/parse.ts";
 import {
   balanceOf, createDealer, Cur, Dealer, DealerEntry, deleteDealerEntries, listDealerEntries, listDealers, matchDealer, parseKassa,
@@ -313,6 +313,12 @@ async function onButton(q: any) {
 
 ${text}`.slice(-4000) });
     return void await answer(act === "ok" ? "Ayirildi" : "");
+  }
+  if (data.startsWith("sku:") && prompt) {
+    if (!OWNER_IDS.includes(q.from.id)) return void await answer("Ruxsat yo'q");
+    const text = await answerSku(data);
+    await tg("editMessageText", { chat_id: prompt.chat.id, message_id: prompt.message_id, text: `${prompt.text || ""}\n\n${text}`.slice(-4000) });
+    return void await answer("Saqlandi");
   }
   if (!data.startsWith("pay:") || !prompt) return void await answer();
   const pressed = (await listFirms()).find((f) => f.id === data.slice(4));
@@ -928,9 +934,25 @@ async function skladPhoto(msg: any, firm: Firm) {
 }
 
 async function saveSklad(firm: Firm, base: string, docs: SkladDoc[], unixDate: number, sender: string, original: any, before: StockRow[]) {
-  docs = docs.map((d) => ({ ...d, items: d.items.map((i) => ({ ...i, sku: canonical(i.sku, firm.skus || {}) })) }));
+  // Catalogue name for each line. A misspelling that fits one product only is booked to it;
+  // anything else stays as written and the owner picks the product with buttons (owner, 10.12.2026:
+  // «Са 5л опалсквтел» / «Са 450 парошк» had become new products).
+  const cat = firm.skus || {};
+  const guessed: string[] = [];
+  docs = docs.map((d) => ({
+    ...d,
+    items: d.items.map((i) => {
+      const exact = exactSku(i.sku, cat);
+      if (exact) return { ...i, sku: exact };
+      const f = fuzzySku(i.sku, cat);
+      if (f.sure) {
+        guessed.push(`🔎 «${i.sku}» → ${f.sure} deb oldim (noto'g'ri bo'lsa ayting).`);
+        return { ...i, sku: f.sure };
+      }
+      return { ...i, ask: f.options.slice(0, 3) };
+    }),
+  }));
   const all = await stockRows(firm.id);
-  const knownSkus = new Set([...Object.keys(firm.skus || {}), ...all.filter((r) => !r.id.startsWith(`${base}-`)).flatMap((r) => r.items.map((i) => i.sku))]);
   const ids: string[] = [];
   const lines: string[] = [];
   const warn: string[] = [];
@@ -947,7 +969,6 @@ async function saveSklad(firm: Firm, base: string, docs: SkladDoc[], unixDate: n
     lines.push(`${KIND_LABEL[d.kind]} ${ddmm(date)}${d.party && d.kind !== "in" ? ` — ${d.party}` : ""}: ${itemsText(d.items)}`);
     for (const it of d.items) {
       if (it.doubt) warn.push(`⚠️ ${d.party || KIND_LABEL[d.kind]}: ${it.sku} — ${it.doubt}`);
-      if (!knownSkus.has(it.sku)) warn.push(`🆕 Yangi SKU «${it.sku}» — to'g'ri o'qilganmi?`);
     }
     if (opening && date < opening.date) warn.push(`ℹ️ Sana ${ddmm(date)} ostatkadan (${ddmm(opening.date)}) oldin — qoldiqqa qo'shilmadi.`);
     if (!d.party && d.kind === "out") warn.push("⚠️ Mijoz nomi yozilmagan.");
@@ -961,8 +982,57 @@ async function saveSklad(firm: Firm, base: string, docs: SkladDoc[], unixDate: n
   await notifyOwners([
     head, ...lines, "",
     opening ? `Qoldiq: ${touched.map((k) => `${k} ${stock[k] || 0}`).join(" · ")}` : "Ostatka hali kiritilmagan, qoldiq hisoblanmadi.",
-    ...(warn.length ? ["", ...warn] : []),
+    ...(warn.length || guessed.length ? ["", ...guessed, ...warn] : []),
   ].join("\n"));
+  for (const [i, d] of docs.entries()) {
+    for (const [n, it] of d.items.entries()) if ((it as any).ask) await askSku(firm, `${base}-${i + 1}`, n, d.party || KIND_LABEL[d.kind], it as any);
+  }
+}
+
+// «Qaysi tovar?» with one button per likely product and one for a new product.
+async function askSku(firm: Firm, docId: string, n: number, party: string, it: { sku: string; qty: number; ask: string[] }) {
+  const rows = it.ask.map((name, k) => [{ text: `→ ${name}`, callback_data: `sku:${docId}:${n}:${k}` }]);
+  rows.push([{ text: "🆕 Yangi tovar", callback_data: `sku:${docId}:${n}:new` }]);
+  for (const id of OWNER_IDS) {
+    await send(id, `❓ «${firm.name}» · ${party}: «${it.sku}» — ${fmt(it.qty)} korobka.\nBunday tovar ro'yxatda yo'q. Qaysi tovar? Tanlaganingiz keyingi safar o'zi taniladi.`, undefined,
+      { reply_markup: { inline_keyboard: rows } }).catch(() => {});
+  }
+}
+
+// Owner's answer: put the line on the chosen product and remember the spelling as its alias,
+// or keep it as a new product in the catalogue. Other lines with the same spelling move too.
+async function answerSku(data: string): Promise<string> {
+  const [, docId, nStr, pick] = data.split(":");
+  const [doc] = await rest(`stock_docs?id=eq.${encodeURIComponent(docId)}&select=*`) as StockRow[];
+  const it = doc?.items?.[Number(nStr)] as any;
+  if (!doc || !it) return "Bu yozuv topilmadi (xabar o'zgargan bo'lishi mumkin).";
+  const firm = (await listFirms()).find((f) => f.id === doc.firm);
+  if (!firm) return "Firma topilmadi.";
+  const written = it.sku as string;
+  const skus = { ...(firm.skus || {}) };
+  let target: string;
+  if (pick === "new") {
+    target = written;
+    skus[target] = skus[target] || { aliases: [] };
+  } else {
+    target = (it.ask || [])[Number(pick)];
+    if (!target || !skus[target]) return "Bu tovar ro'yxatda topilmadi.";
+    const al = skus[target].aliases || [];
+    if (!al.some((a) => a.toLowerCase() === written.toLowerCase())) skus[target] = { ...skus[target], aliases: [...al, written] };
+  }
+  await updateFirm(firm.id, { skus });
+  let moved = 0;
+  for (const r of await stockRows(firm.id)) {
+    if (!r.items.some((x: any) => x.sku === written)) continue;
+    const items = r.items.map((x: any) => {
+      if (x.sku !== written) return x;
+      moved++;
+      const { ask: _a, ...rest_ } = x;
+      return { ...rest_, sku: target };
+    });
+    await rest(`stock_docs?id=eq.${encodeURIComponent(r.id)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ items, updated_at: new Date().toISOString() }) });
+  }
+  return pick === "new" ? `🆕 «${written}» yangi tovar sifatida qoldi (${moved} qator).` : `✅ «${written}» → ${target} (${moved} qator ko'chirildi). Keyingi safar o'zi taniladi.`;
 }
 
 function skladFirm(firms: Firm[], hint: string) {
