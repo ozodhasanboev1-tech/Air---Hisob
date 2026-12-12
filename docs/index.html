@@ -7,7 +7,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Unbounded:wght@500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=20261208a">
+<link rel="stylesheet" href="style.css?v=20261212a">
 </head>
 <body>
 <div class="wrap">
@@ -207,16 +207,17 @@
       </table>
     </div>
     <div class="ownonly">
-    <h2 style="margin-top:8px">1 karobka narxi ($)</h2>
-    <p class="example">Guruhga yangi ro'yxat tashlanganda bot shu narxlarni qo'yadi. Narxi yo'q bo'lgan eski yuklarga ham saqlaganda qo'yiladi; narxi bor eski yuklar o'zgarmaydi.</p>
+    <h2 style="margin-top:8px">Prays ($)</h2>
+    <p class="example"><span id="priceHint"></span> Guruhga yangi ro'yxat tashlanganda bot shu narxlarni qo'yadi. Narxi yo'q bo'lgan eski yuklarga ham saqlaganda qo'yiladi; narxi bor eski yuklar o'zgarmaydi.</p>
     <div class="tblwrap">
-      <table class="items">
-        <thead><tr><th>Tovar</th><th class="r">Narx $</th><th></th></tr></thead>
+      <table class="items prays">
+        <thead><tr><th class="r">Korobkada soni</th><th class="r">1 dona $</th><th class="r">1 korobka $</th><th></th></tr></thead>
         <tbody id="priceRows"></tbody>
       </table>
     </div>
     <div class="row" style="justify-content:space-between">
       <button type="button" class="ghost" id="addPrice" style="flex:0 0 auto">+ Tovar qo'shish</button>
+      <button type="button" class="ghost" id="pricesFromShip" style="flex:0 0 auto">Yuklardagi tovarlar</button>
       <span class="msg" id="priceMsg"></span>
       <button type="button" class="primary" id="savePrices" style="flex:0 0 auto">Narxlarni saqlash</button>
     </div>
@@ -230,7 +231,7 @@
     </div>
   </section>
 </div>
-<script src="config.js?v=20261208a"></script>
-<script src="app.js?v=20261208a"></script>
+<script src="config.js?v=20261212a"></script>
+<script src="app.js?v=20261212a"></script>
 </body>
 </html>

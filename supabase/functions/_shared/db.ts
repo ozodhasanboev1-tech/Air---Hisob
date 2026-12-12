@@ -174,6 +174,7 @@ export type Firm = {
   poster_ids: number[];
   poster_name: string | null;
   prices: Record<string, number>;
+  packs?: Record<string, number>; // pieces per box, by product name
   discount_pct: number;
   sort: number;
   kind?: "ledger" | "sklad";

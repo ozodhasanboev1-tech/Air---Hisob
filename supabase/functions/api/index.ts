@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
         }));
         // Dealers (dillerlar): their own tab; a viewer sees it only with "dillerlar" in their list.
         const dealers = sees("dillerlar") ? { list: await listDealers(), entries: await listDealerEntries() } : null;
-        return json({ dealers, sklad, entries, firms: firms.filter((f) => f.kind !== "sklad").map((f) => ({ id: f.id, name: f.name, prices: f.prices || {}, discountPct: Number(f.discount_pct) || 0, linked: !!f.chat_id, unit: f.unit || null })), ocr: hasOcrKey(), telegram: { lastRun: telegram.lastRun, lastError: telegram.lastError, lastShipmentAt: telegram.lastShipmentAt }, user: { id: user.id, first_name: user.first_name, role: owner ? "owner" : "viewer" } });
+        return json({ dealers, sklad, entries, firms: firms.filter((f) => f.kind !== "sklad").map((f) => ({ id: f.id, name: f.name, prices: f.prices || {}, packs: f.packs || {}, discountPct: Number(f.discount_pct) || 0, linked: !!f.chat_id, unit: f.unit || null })), ocr: hasOcrKey(), telegram: { lastRun: telegram.lastRun, lastError: telegram.lastError, lastShipmentAt: telegram.lastShipmentAt }, user: { id: user.id, first_name: user.first_name, role: owner ? "owner" : "viewer" } });
       }
       case "save": {
         const e = cleanEntry(body.entry, await listFirms());
@@ -115,7 +115,14 @@ Deno.serve(async (req) => {
         if (typeof body.firm !== "string" || !(await listFirms()).some((f) => f.id === body.firm)) {
           return json({ error: "invalid", message: "Firma topilmadi." }, 400);
         }
-        await updateFirm(body.firm, { prices: items });
+        // Pieces per box, kept only for products in the list (whole numbers, 0 = unknown).
+        const packs: Record<string, number> = {};
+        for (const [k, v] of Object.entries(body.packs || {})) {
+          const name = String(k).toLowerCase().replace(/\s+/g, " ").trim().slice(0, 100);
+          const n = Math.round(num(v));
+          if (name in items && n > 0) packs[name] = n;
+        }
+        await updateFirm(body.firm, { prices: items, packs });
         // Renamed products take the new name in old shipments too; then fill in shipments that were
         // recorded before the product had a price.
         const renames: Record<string, string> = {};
@@ -135,7 +142,7 @@ Deno.serve(async (req) => {
           await upsertEntry({ ...e, items: its, ...shipmentTotals(its, e.discountPct || 0) });
           filled++;
         }
-        return json({ ok: true, items, filled });
+        return json({ ok: true, items, packs, filled });
       }
       case "firm": {
         const f = (await listFirms()).find((x) => x.id === body.firm);
