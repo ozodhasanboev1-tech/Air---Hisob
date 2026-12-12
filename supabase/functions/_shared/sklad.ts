@@ -23,6 +23,8 @@ const IN_RE = /^(prix|прих|приx|kirim|кирим|kelgan|келган)/i;
 const RET_RE = /^(vozv|возв|vazv|qaytd|qaytar|қайт|кайт)/i;
 // Brand prefix: Cyrillic «Са», Latin «SA», or a Latin «C» standing in for «С».
 const BRAND_RE = /^(?:са|sa|ca|сa|cа)(?![\p{L}])\.?\s*/iu;
+// Other brands kept in the warehouse (owner, 12.12: «Сес 4л»): the brand stays part of the product name.
+const OTHER_BRAND_RE = /^(сес|ses|сэс|cec)(?![\p{L}])\.?\s*/iu;
 // "<anything> <qty> [ta|k|kor…]" with the quantity separated from what precedes it.
 const QTY_TAIL = /^(.*?)(?:^|[\s\-–—:=])(\d+)\s*(?:ta|та|т|k|к|kor\w*|кор\w*|шт|sht)?\.?\s*$/iu;
 
@@ -62,6 +64,7 @@ export function parseItemLine(line: string): Line {
   const qty = Number(m[2]);
   if (!qty) return null;
   if (!prefix) return { sku: DEFAULT_SKU, qty };
+  if (OTHER_BRAND_RE.test(prefix)) return { sku: `сес ${skuKey(prefix.replace(OTHER_BRAND_RE, ""))}`, qty };
   if (BRAND_RE.test(prefix) || /^\d/.test(prefix) || /^(спр|spr)/i.test(prefix)) {
     // "SA5 70": brand glued to the volume.
     return { sku: skuKey(prefix.replace(/^(са|sa|ca)(?=\d)/i, "")), qty };
@@ -109,6 +112,12 @@ export function parseSklad(text: string): SkladDoc[] {
     if (item) {
       if (!cur) start("out", "");
       cur!.items.push(item);
+      continue;
+    }
+    // Inside a prixod every «<name> <count>» line is goods, never a customer (11.12: «Сес 4л 10» split a prixod).
+    const tail = cur?.kind === "in" ? line.replace(/\([^)]*\)\s*$/, "").trim().match(QTY_TAIL) : null;
+    if (tail && tail[1].trim() && Number(tail[2])) {
+      cur!.items.push({ sku: skuKey(tail[1].trim()), qty: Number(tail[2]) });
       continue;
     }
     // Any other line names the customer (or, right after «Vozvrat», who returned it).
