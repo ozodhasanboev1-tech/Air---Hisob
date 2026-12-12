@@ -257,7 +257,8 @@ Deno.serve(async (req) => {
         const sumUzs = method === "perechisleniya" && e.cur !== "uzs" && num(e.sum_uzs) > 0 ? num(e.sum_uzs) : null;
         const rate = sumUzs && num(e.rate) > 0 ? num(e.rate) : null;
         const amount = sumUzs ? (rate ? Math.round((sumUzs / rate) * 100) / 100 : 0) : Math.round(num(e.amount) * 100) / 100;
-        if (!amount && e.kind !== "opening" && !sumUzs) return json({ error: "invalid", message: "Summani yozing." }, 400);
+        // Ostatka and Tuzatish may be 0 (owner, 12.12: a wrong correction is set back to 0 by editing it).
+        if (!amount && e.kind !== "opening" && e.kind !== "adjust" && !sumUzs) return json({ error: "invalid", message: "Summani yozing." }, 400);
         const row: Record<string, unknown> = {
           dealer: e.dealer, cur: e.cur === "uzs" ? "uzs" : e.cur === "tim" ? "tim" : "usd", kind: e.kind, method, sum_uzs: sumUzs, rate,
           date: e.date, amount, note: String(e.note ?? "").slice(0, 500), doubt: null, updated_at: new Date().toISOString(),
