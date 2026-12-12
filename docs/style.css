@@ -209,4 +209,6 @@ td.over{color:var(--paid)}
 .book .bkitems div{display:flex;justify-content:space-between;gap:8px;padding:1px 0;border-bottom:1px dashed #dde6f2}
 .book .bkitems .num{white-space:nowrap}
 #dlFoot td{border-top:2px solid var(--line,#ccc);background:var(--sunk,#f3f5f4)} #dlFoot small{display:block;color:var(--muted)}
-.prays .pnums td{width:33%}
+.prays .pnums td{width:33%;vertical-align:bottom}
+.prays .pnums label{font-size:11px;color:var(--muted);display:block;line-height:1.2}
+.prays .pnums input{margin-top:3px}
