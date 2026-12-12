@@ -164,31 +164,86 @@
     Object.keys(priceList).forEach((k) => { if (priceList[k] > 0) map[norm(k)] = priceList[k]; });
     return map;
   }
+  // Price list: firms.prices holds the firm's own unit (box, or piece for «dona» firms);
+  // with pieces per box known, the other price is worked out and either one can be typed.
   let priceDraft = [];
+  const isDona = () => (firms.find((x) => x.id === firm) || {}).unit === 'dona';
+  const r4 = (v) => (v > 0 ? +v.toFixed(4) : 0);
+  function packOf(name) {
+    const packs = (firms.find((x) => x.id === firm) || {}).packs || {};
+    const k = Object.keys(packs).find((x) => norm(x) === norm(name));
+    return k ? packs[k] : 0;
+  }
   function drawPrices() {
     $('discInput').value = firmDiscount() || '';
-    priceDraft = Object.keys(priceList).sort().map((k) => ({ name: k, price: priceList[k], orig: k }));
+    priceDraft = Object.keys(priceList).sort().map((k) => ({ name: k, price: priceList[k], pack: packOf(k), orig: k }));
     paintPrices();
   }
-  function paintPrices() {
-    $('priceRows').innerHTML = priceDraft.length ? priceDraft.map((p, i) => `<tr>
-      <td><input data-pi="${i}" data-f="name" value="${esc(p.name)}" aria-label="Tovar nomi"></td>
-      <td class="r"><input class="n num" data-pi="${i}" data-f="price" inputmode="decimal" value="${p.price || ''}" aria-label="Narx"></td>
-      <td><button type="button" class="ghost danger" data-pdel="${i}" aria-label="O'chirish">×</button></td></tr>`).join('')
-      : '<tr><td colspan="3" class="empty">Tovar kiritilmagan</td></tr>';
+  // Piece and box price of a draft row (0 = not known).
+  function bothPrices(p) {
+    const d = isDona();
+    const dona = d ? p.price : (p.pack ? p.price / p.pack : 0);
+    const box = d ? (p.pack ? p.price * p.pack : 0) : p.price;
+    return { dona: r4(dona), box: r4(box) };
   }
-  $('priceRows').addEventListener('input', (e) => { const i = e.target.dataset.pi; if (i == null) return; priceDraft[i][e.target.dataset.f] = e.target.dataset.f === 'name' ? e.target.value : parseNum(e.target.value); });
+  function paintPrices() {
+    $('priceHint').textContent = isDona()
+      ? 'Bu firma donada hisoblanadi: bot 1 dona narxini qo\'yadi. Korobkadagi sonini yozsangiz, korobka narxi o\'zi chiqadi.'
+      : 'Bu firma korobkada hisoblanadi: bot 1 korobka narxini qo\'yadi. Korobkadagi sonini yozsangiz, dona narxi o\'zi chiqadi.';
+    $('priceRows').innerHTML = priceDraft.length ? priceDraft.map((p, i) => {
+      const b = bothPrices(p);
+      return `<tr class="pname"><td colspan="3"><input data-pi="${i}" data-f="name" value="${esc(p.name)}" aria-label="Tovar nomi" placeholder="Tovar nomi"></td>
+      <td><button type="button" class="ghost danger" data-pdel="${i}" aria-label="O'chirish">×</button></td></tr>
+      <tr class="pnums"><td class="r"><input class="n num" data-pi="${i}" data-f="pack" inputmode="numeric" value="${p.pack || ''}" placeholder="?" aria-label="Korobkadagi soni"></td>
+      <td class="r"><input class="n num" data-pi="${i}" data-f="dona" inputmode="decimal" value="${b.dona || ''}" aria-label="1 dona narxi"></td>
+      <td class="r"><input class="n num" data-pi="${i}" data-f="box" inputmode="decimal" value="${b.box || ''}" aria-label="1 korobka narxi"></td><td></td></tr>`;
+    }).join('')
+      : '<tr><td colspan="4" class="empty">Tovar kiritilmagan</td></tr>';
+  }
+  // Updates the computed cells of one row without redrawing, so the field being typed in keeps focus.
+  function syncRow(i, typed) {
+    const p = priceDraft[i], b = bothPrices(p);
+    document.querySelectorAll(`#priceRows input[data-pi="${i}"]`).forEach((el) => {
+      const f = el.dataset.f;
+      if ((f === 'dona' || f === 'box') && f !== typed) el.value = b[f] || '';
+    });
+  }
+  $('priceRows').addEventListener('input', (e) => {
+    const i = e.target.dataset.pi, f = e.target.dataset.f; if (i == null) return;
+    const p = priceDraft[i], v = parseNum(e.target.value);
+    if (f === 'name') { p.name = e.target.value; return; }
+    if (f === 'pack') p.pack = Math.max(0, Math.round(v));
+    else if (f === (isDona() ? 'dona' : 'box')) p.price = v;
+    else if (p.pack) p.price = isDona() ? v / p.pack : v * p.pack;
+    else { msg('priceMsg', 'Avval korobkadagi sonini yozing', true); return; }
+    msg('priceMsg', '');
+    syncRow(i, f);
+  });
   $('priceRows').addEventListener('click', (e) => { const d = e.target.dataset.pdel; if (d != null) { priceDraft.splice(+d, 1); paintPrices(); } });
-  $('addPrice').onclick = () => { priceDraft.push({ name: '', price: 0 }); paintPrices(); };
+  $('addPrice').onclick = () => { priceDraft.push({ name: '', price: 0, pack: 0 }); paintPrices(); };
+  // Products that came in shipments but are not in the list yet, with their latest price.
+  $('pricesFromShip').onclick = () => {
+    const have = new Set(priceDraft.map((p) => norm(p.name)));
+    const last = {};
+    [...entries].filter((e) => e.kind === 'shipment').sort(byDate).forEach((e) => (e.items || []).forEach((it) => {
+      const k = norm(it.name); if (!k || have.has(k)) return;
+      last[k] = { name: String(it.name).replace(/\s+/g, ' ').trim(), price: it.price > 0 ? it.price : (last[k] ? last[k].price : 0) };
+    }));
+    const add = Object.values(last).sort((a, b) => a.name.localeCompare(b.name));
+    add.forEach((a) => priceDraft.push({ name: a.name, price: a.price, pack: 0 }));
+    paintPrices();
+    msg('priceMsg', add.length ? add.length + ' ta tovar qo\'shildi, tekshirib saqlang' : 'Yuklarda yangi tovar yo\'q');
+  };
   $('savePrices').onclick = async () => {
     // A product may be saved without a price yet; a renamed one is renamed in the old shipments too.
-    const out = {}, renames = {};
+    const out = {}, packs = {}, renames = {};
     priceDraft.forEach((p) => {
       const k = norm(p.name); if (!k) return;
-      out[k] = p.price > 0 ? p.price : 0;
+      out[k] = p.price > 0 ? r4(p.price) : 0;
+      if (p.pack > 0) packs[k] = p.pack;
       if (p.orig && norm(p.orig) !== k) renames[p.orig] = p.name.trim();
     });
-    try { const r = await api('prices', { firm, items: out, renames }); priceList = r.items; const f = firms.find((x) => x.id === firm); if (f) f.prices = r.items; drawPrices(); msg('priceMsg', 'Saqlandi' + (r.filled ? ', ' + r.filled + ' ta eski yukka narx qo\'yildi' : '')); haptic('success'); if (r.filled) load(true); }
+    try { const r = await api('prices', { firm, items: out, packs, renames }); priceList = r.items; const f = firms.find((x) => x.id === firm); if (f) { f.prices = r.items; f.packs = r.packs || {}; } drawPrices(); msg('priceMsg', 'Saqlandi' + (r.filled ? ', ' + r.filled + ' ta eski yukka narx qo\'yildi' : '')); haptic('success'); if (r.filled) load(true); }
     catch (err) { msg('priceMsg', err.message, true); haptic('error'); }
   };
 

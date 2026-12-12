@@ -75,6 +75,11 @@ td.r,th.r{text-align:right}
 .items input{padding:5px 8px;background:var(--surface)}
 .items td:nth-child(1){min-width:120px}
 .items input.n{width:76px;text-align:right}
+.prays td:nth-child(1){min-width:0}
+.prays .pname td{border-top:2px solid var(--line);padding-bottom:2px}
+.prays .pnums td{border-top:0;padding-top:2px}
+.prays .pname input{width:100%;font-weight:600}
+.prays input.n{width:100%;max-width:100px}
 .total{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .total strong{font-size:18px}
 .msg{font-size:13px;min-height:1.2em;color:var(--muted)}
@@ -204,3 +209,4 @@ td.over{color:var(--paid)}
 .book .bkitems div{display:flex;justify-content:space-between;gap:8px;padding:1px 0;border-bottom:1px dashed #dde6f2}
 .book .bkitems .num{white-space:nowrap}
 #dlFoot td{border-top:2px solid var(--line,#ccc);background:var(--sunk,#f3f5f4)} #dlFoot small{display:block;color:var(--muted)}
+.prays .pnums td{width:33%}
