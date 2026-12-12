@@ -188,15 +188,15 @@
   }
   function paintPrices() {
     $('priceHint').textContent = isDona()
-      ? 'Bu firma donada hisoblanadi: bot 1 dona narxini qo\'yadi. Korobkadagi sonini yozsangiz, korobka narxi o\'zi chiqadi.'
-      : 'Bu firma korobkada hisoblanadi: bot 1 korobka narxini qo\'yadi. Korobkadagi sonini yozsangiz, dona narxi o\'zi chiqadi.';
+      ? 'Soni yozilgan bo\'lsa, dona narxidan korobka narxi o\'zi chiqadi (yoki aksincha). Bot yangi yukka 1 dona narxini qo\'yadi.'
+      : 'Soni yozilgan bo\'lsa, korobka narxidan dona narxi o\'zi chiqadi (yoki aksincha). Bot yangi yukka 1 korobka narxini qo\'yadi.';
     $('priceRows').innerHTML = priceDraft.length ? priceDraft.map((p, i) => {
       const b = bothPrices(p);
       return `<tr class="pname"><td colspan="3"><input data-pi="${i}" data-f="name" value="${esc(p.name)}" aria-label="Tovar nomi" placeholder="Tovar nomi"></td>
       <td><button type="button" class="ghost danger" data-pdel="${i}" aria-label="O'chirish">×</button></td></tr>
-      <tr class="pnums"><td class="r"><input class="n num" data-pi="${i}" data-f="pack" inputmode="numeric" value="${p.pack || ''}" placeholder="?" aria-label="Korobkadagi soni"></td>
-      <td class="r"><input class="n num" data-pi="${i}" data-f="dona" inputmode="decimal" value="${b.dona || ''}" aria-label="1 dona narxi"></td>
-      <td class="r"><input class="n num" data-pi="${i}" data-f="box" inputmode="decimal" value="${b.box || ''}" aria-label="1 korobka narxi"></td><td></td></tr>`;
+      <tr class="pnums"><td><label>1 korobkada, dona<input class="n num" data-pi="${i}" data-f="pack" inputmode="numeric" value="${p.pack || ''}"></label></td>
+      <td><label>1 dona narxi, $<input class="n num" data-pi="${i}" data-f="dona" inputmode="decimal" value="${b.dona || ''}"></label></td>
+      <td><label>1 korobka narxi, $<input class="n num" data-pi="${i}" data-f="box" inputmode="decimal" value="${b.box || ''}"></label></td><td></td></tr>`;
     }).join('')
       : '<tr><td colspan="4" class="empty">Tovar kiritilmagan</td></tr>';
   }
