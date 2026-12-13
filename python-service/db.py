@@ -62,3 +62,12 @@ def firm_balance(firm_id: str) -> dict:
         "qoldiq": round(shipped - paid, 2),
         "yozuvlar_soni": len(rows),
     }
+def list_entries(firm_id: str, dan: str, gacha: str) -> list[dict]:
+    """Firmaning ikki sana oralig'idagi yuk va to'lovlari, eng yangisi tepada."""
+    return select(
+        "entries",
+        select="id,kind,date,note,total,method,amount,sender",
+        firm=f"eq.{firm_id}",
+        order="date.desc,created_at.desc",
+        **{"and": f"(date.gte.{dan},date.lte.{gacha})"},
+    )

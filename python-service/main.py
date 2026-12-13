@@ -35,3 +35,7 @@ def balans(firm_id: str):
     if firm_id not in {f["id"] for f in db.list_firms()}:
         raise HTTPException(404, "Bunday firma yo'q")
     return db.firm_balance(firm_id)
+@app.get("/firmalar/{firm_id}/harakatlar")
+def harakatlar(firm_id: str, dan: str = "2026-12-01", gacha: str = "2026-12-31"):
+    """Yuk va to'lovlar ro'yxati. Sanalar: YYYY-MM-DD."""
+    return db.list_entries(firm_id, dan, gacha)
