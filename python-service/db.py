@@ -18,8 +18,12 @@ from dotenv import load_dotenv
 
 load_dotenv()  # .env faylidagi qiymatlarni o'qiydi
 
-SB_URL = os.environ["SUPABASE_URL"].rstrip("/")
-SB_KEY = os.environ["SUPABASE_SERVICE_KEY"]
+# .strip() — nusxalashda tushib qolgan probel va qo'shtirnoqlarni olib tashlaydi.
+SB_URL = os.environ["SUPABASE_URL"].strip().strip('"').rstrip("/")
+SB_KEY = os.environ["SUPABASE_SERVICE_KEY"].strip().strip('"')
+
+# Ishga tushganda qaysi kalit o'qilganini qisman ko'rsatamiz (to'liq kalit hech qachon chiqarilmaydi).
+print(f"Supabase: {SB_URL} | kalit: {SB_KEY[:12]}... ({len(SB_KEY)} belgi)")
 
 
 def select(table: str, **params: str) -> list[dict]:
