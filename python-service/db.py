@@ -10,6 +10,7 @@ Shuning uchun Python'ning o'zidagi `urllib` yetarli, qo'shimcha kutubxona kerak 
 
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -24,12 +25,18 @@ SB_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 def select(table: str, **params: str) -> list[dict]:
     """Jadvaldan qatorlarni oladi. Masalan: select("firms", select="id,name", order="sort")"""
     query = urllib.parse.urlencode(params)
-    req = urllib.request.Request(
-        f"{SB_URL}/rest/v1/{table}?{query}",
-        headers={"apikey": SB_KEY, "Authorization": f"Bearer {SB_KEY}"},
-    )
-    with urllib.request.urlopen(req, timeout=20) as res:
-        return json.loads(res.read())
+    headers = {"apikey": SB_KEY}
+    # Eski (legacy) kalit "eyJ..." bilan boshlanadi va Authorization'da ham yuboriladi.
+    # Yangi "sb_secret_..." kalitga faqat apikey sarlavhasi kifoya.
+    if SB_KEY.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {SB_KEY}"
+    req = urllib.request.Request(f"{SB_URL}/rest/v1/{table}?{query}", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:
+            return json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        # Supabase nima deganini aniq ko'rsatamiz, shunda xatoni tushunish oson bo'ladi.
+        raise RuntimeError(f"Supabase {e.code}: {e.read().decode(errors='replace')}") from e
 
 
 def list_firms() -> list[dict]:

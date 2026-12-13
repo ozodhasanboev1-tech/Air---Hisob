@@ -4,11 +4,18 @@ Ishga tushirish:  uvicorn main:app --reload
 Keyin brauzerda:  http://127.0.0.1:8000/docs  (FastAPI o'zi chiroyli sahifa yasab beradi)
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 import db
 
 app = FastAPI(title="AIR hisob-kitobi servisi")
+
+
+@app.exception_handler(Exception)
+def xato(request: Request, exc: Exception):
+    """Kutilmagan xato bo'lsa, "Internal Server Error" o'rniga sababini ko'rsatadi (faqat o'rganish vaqtida)."""
+    return JSONResponse(status_code=500, content={"xato": f"{type(exc).__name__}: {exc}"})
 
 
 @app.get("/")
