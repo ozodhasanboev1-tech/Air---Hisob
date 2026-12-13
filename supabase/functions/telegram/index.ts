@@ -565,7 +565,7 @@ async function notifyOwners(text: string) {
 async function photoShipment(msg: any, firm: Firm, checked = false) {
   if (!checked && !(await isPoster(msg.from || {}, firm))) return;
   if (AUTO_OCR && !hasOcrKey()) {
-    return void await notifyOwners(`📷 «${firm.name}» guruhida rasm keldi, lekin uni o'qish uchun ANTHROPIC_API_KEY hali qo'yilmagan.`);
+    return void await notifyOwners(`📷 «${firm.name}» guruhida rasm keldi, lekin uni o'qish uchun GEMINI_API_KEY yoki ANTHROPIC_API_KEY qo'yilmagan.`);
   }
   // Reading a photo takes a while; answer Telegram now and finish in the background.
   await background(readPhoto(msg, firm));
@@ -624,9 +624,9 @@ async function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-// The bot reads photos itself only with Claude (ANTHROPIC_API_KEY): Gemini was switched off at the
-// owner's request. Without the key, photos wait for the hourly Claude session (scripts/photos.py).
-const AUTO_OCR = !!Deno.env.get("ANTHROPIC_API_KEY");
+// The bot reads photos itself when it has a Gemini or Claude key (Gemini first since 13.12.2026,
+// see _shared/ocr.ts). Without any key, photos wait for the hourly Claude session (scripts/photos.py).
+const AUTO_OCR = hasOcrKey();
 
 // Reads one list photo into shipments `${base}-1`, `${base}-2`, …; an unread photo leaves one empty
 // shipment (so the photo is kept and can be filled in the app), which the hourly job retries.

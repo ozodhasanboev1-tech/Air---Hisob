@@ -1,7 +1,8 @@
 // Reads a photo of a handwritten shipment list (Doctor: "Мухиддин 3.10.26 / 750х — 10 / ...").
-// Uses Claude when the ANTHROPIC_API_KEY secret is set (the owner's choice: Gemini kept misreading),
-// reading each photo at least twice (see readListPhoto),
-// otherwise Google Gemini when GEMINI_API_KEY is set. GEMINI_MODEL overrides the Gemini model.
+// 13.12.2026 owner: Claude credits ran out too fast, so Google Gemini (free keys) reads first and
+// Claude only steps in when Gemini fails. OCR_PRIMARY=claude puts Claude first again.
+// GEMINI_API_KEY may hold several free keys separated by commas: a key out of quota passes to the next.
+// Each photo is still read at least twice and compared (see readListPhoto). GEMINI_MODEL overrides the model.
 
 import Anthropic from "npm:@anthropic-ai/sdk";
 
@@ -57,7 +58,11 @@ const SYSTEM =
   "overwritten, smudged or could be read two ways.";
 
 export function hasOcrKey() {
-  return !!(Deno.env.get("GEMINI_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY"));
+  return !!(geminiKeys().length || Deno.env.get("ANTHROPIC_API_KEY"));
+}
+
+function geminiKeys() {
+  return (Deno.env.get("GEMINI_API_KEY") || "").split(/[\s,;]+/).filter(Boolean);
 }
 
 function knownText(knownNames: string[], extra = "") {
@@ -71,10 +76,23 @@ function knownText(knownNames: string[], extra = "") {
 // so the owner is told exactly which number to check.
 // `extra` adds firm-specific layout notes to the prompt (e.g. the SA warehouse notebook).
 export async function readListPhoto(base64: string, mediaType: string, knownNames: string[], extra = ""): Promise<PhotoList[]> {
-  if (!Deno.env.get("ANTHROPIC_API_KEY")) return mergeReads([cleanLists(await readWithGemini(base64, mediaType, knownNames, extra))]);
+  const gemini = () => readWithGemini(base64, mediaType, knownNames, extra);
+  const claude = () => readWithClaude(base64, mediaType, knownNames, extra);
+  const engines = [
+    ...(geminiKeys().length ? [gemini] : []),
+    ...(Deno.env.get("ANTHROPIC_API_KEY") ? [claude] : []),
+  ];
+  if ((Deno.env.get("OCR_PRIMARY") || "").toLowerCase() === "claude") engines.reverse();
+  // One read: the first engine that answers; a failed engine hands the read to the next one.
+  const once = async () => {
+    let last: unknown = new Error("OCR kaliti yo'q");
+    for (const engine of engines) {
+      try { return cleanLists(await engine()); } catch (err) { last = err; console.error("ocr engine", ocrErrorText(err)); }
+    }
+    throw last;
+  };
   // Each read gets one more try after a short pause (the API is sometimes busy or rate-limited when
   // several photos arrive together); one failed read no longer sinks the whole photo.
-  const once = () => readWithClaude(base64, mediaType, knownNames, extra).then(cleanLists);
   const read = () => once().catch(async (err) => {
     console.error("ocr read", ocrErrorText(err));
     await new Promise((r) => setTimeout(r, 5000));
@@ -165,36 +183,42 @@ const GEMINI_SCHEMA = {
 async function readWithGemini(base64: string, mediaType: string, knownNames: string[], extra = "") {
   const preferred = Deno.env.get("GEMINI_MODEL");
   // Free-tier models get "503 high demand" at busy hours: wait and retry, then try the next model.
-  const models = preferred ? [preferred] : ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+  // A key out of quota (429) or refused (400/401/403) passes to the next key.
+  const models = preferred ? [preferred] : ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
   let lastError = "";
-  for (const model of models) {
-    for (const wait of [0, 3000, 8000]) {
-      if (wait) await new Promise((r) => setTimeout(r, wait));
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")! },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
-          contents: [{
-            role: "user",
-            parts: [
-              { inline_data: { mime_type: mediaType, data: base64 } },
-              { text: `Transcribe the shipment lists in this photo. ${knownText(knownNames, extra)}` },
-            ],
-          }],
-          generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: GEMINI_SCHEMA },
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 404) { lastError = `Gemini model ${model} not found`; break; }
-      if ([429, 500, 503].includes(res.status)) { lastError = `Gemini ${res.status}: ${data?.error?.message || "busy"}`; continue; }
-      if (!res.ok) throw new Error(`Gemini ${res.status}: ${data?.error?.message || "error"}`);
-      const text = (data.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
-      if (!text) throw new Error(`Gemini returned no text (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "empty"})`);
-      return JSON.parse(text);
+  for (const apiKey of geminiKeys()) {
+    keyLoop: for (const model of models) {
+      for (const wait of [0, 3000, 8000]) {
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM }] },
+            contents: [{
+              role: "user",
+              parts: [
+                { inline_data: { mime_type: mediaType, data: base64 } },
+                { text: `Transcribe the shipment lists in this photo. ${knownText(knownNames, extra)}` },
+              ],
+            }],
+            generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: GEMINI_SCHEMA },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        const why = `Gemini ${res.status}: ${data?.error?.message || "error"}`.slice(0, 160);
+        if (res.status === 404) { lastError = `Gemini model ${model} not found`; break; }
+        if (res.status === 429) { lastError = why; break keyLoop; } // quota: next key
+        if ([400, 401, 403].includes(res.status) && /key|permission|billing|api_key/i.test(why)) { lastError = why; break keyLoop; }
+        if ([500, 503].includes(res.status)) { lastError = why; continue; }
+        if (!res.ok) throw new Error(why);
+        const text = (data.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
+        if (!text) throw new Error(`Gemini returned no text (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "empty"})`);
+        return JSON.parse(text);
+      }
     }
   }
-  throw new Error(lastError);
+  throw new Error(lastError || "Gemini: kalit yo'q");
 }
 
 async function readWithClaude(base64: string, mediaType: string, knownNames: string[], extra = "") {
