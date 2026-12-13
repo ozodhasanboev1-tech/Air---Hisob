@@ -1,8 +1,10 @@
 // Reads a photo of a handwritten shipment list (Doctor: "Мухиддин 3.10.26 / 750х — 10 / ...").
-// 13.12.2026 owner: Claude credits ran out too fast, so Google Gemini (free keys) reads first and
-// Claude only steps in when Gemini fails. OCR_PRIMARY=claude puts Claude first again.
-// GEMINI_API_KEY may hold several free keys separated by commas: a key out of quota passes to the next.
-// Each photo is still read at least twice and compared (see readListPhoto). GEMINI_MODEL overrides the model.
+// 13.12.2026 owner: Opus credits ran out too fast. Tested on 15 checked photos: Claude Sonnet 5.5 (effort
+// medium) read every handwritten Doctor quantity right for ~0.02 $ a photo; Claude Haiku 5.5 read the
+// printed invoices perfectly for ~0.001 $ but misread handwriting. So printed invoices (INVOICE_HINT) go to
+// Haiku, everything else to Sonnet; Gemini (free keys GEMINI_API_KEY, GEMINI_API_KEY2 …) only when Claude
+// fails. OCR_PRIMARY=gemini puts Gemini first; OCR_MODEL overrides the Claude model for every photo.
+// Each photo is still read at least twice and compared (see readListPhoto).
 
 import Anthropic from "npm:@anthropic-ai/sdk";
 
@@ -62,7 +64,10 @@ export function hasOcrKey() {
 }
 
 function geminiKeys() {
-  return (Deno.env.get("GEMINI_API_KEY") || "").split(/[\s,;]+/).filter(Boolean);
+  // GEMINI_API_KEY, GEMINI_API_KEY2, GEMINI_API_KEY3 … (each may also hold several, comma-separated).
+  const names = ["GEMINI_API_KEY", ...Array.from({ length: 9 }, (_, i) => `GEMINI_API_KEY${i + 2}`)];
+  const keys = names.flatMap((n) => (Deno.env.get(n) || "").split(/[\s,;]+/)).filter(Boolean);
+  return [...new Set(keys)];
 }
 
 function knownText(knownNames: string[], extra = "") {
@@ -77,17 +82,19 @@ function knownText(knownNames: string[], extra = "") {
 // `extra` adds firm-specific layout notes to the prompt (e.g. the SA warehouse notebook).
 export async function readListPhoto(base64: string, mediaType: string, knownNames: string[], extra = ""): Promise<PhotoList[]> {
   const gemini = () => readWithGemini(base64, mediaType, knownNames, extra);
-  const claude = () => readWithClaude(base64, mediaType, knownNames, extra);
+  const printed = extra === INVOICE_HINT;
+  const model = Deno.env.get("OCR_MODEL") || (printed ? "claude-haiku-5-5" : "claude-sonnet-5-5");
+  const claude = () => readWithClaude(base64, mediaType, knownNames, extra, model, printed ? "high" : "medium");
   const engines = [
-    ...(geminiKeys().length ? [gemini] : []),
     ...(Deno.env.get("ANTHROPIC_API_KEY") ? [claude] : []),
+    ...(geminiKeys().length ? [gemini] : []),
   ];
-  if ((Deno.env.get("OCR_PRIMARY") || "").toLowerCase() === "claude") engines.reverse();
+  if ((Deno.env.get("OCR_PRIMARY") || "").toLowerCase() === "gemini") engines.reverse();
   // One read: the first engine that answers; a failed engine hands the read to the next one.
   const once = async () => {
     let last: unknown = new Error("OCR kaliti yo'q");
     for (const engine of engines) {
-      try { return cleanLists(await engine()); } catch (err) { last = err; console.error("ocr engine", ocrErrorText(err)); }
+      try { return snapNames(cleanLists(await engine()), knownNames); } catch (err) { last = err; console.error("ocr engine", ocrErrorText(err)); }
     }
     throw last;
   };
@@ -221,14 +228,14 @@ async function readWithGemini(base64: string, mediaType: string, knownNames: str
   throw new Error(lastError || "Gemini: kalit yo'q");
 }
 
-async function readWithClaude(base64: string, mediaType: string, knownNames: string[], extra = "") {
+async function readWithClaude(base64: string, mediaType: string, knownNames: string[], extra: string, model: string, effort: string) {
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
   const response = await client.beta.messages.create({
-    model: "claude-opus-5-5",
+    model,
     max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "high", format: { type: "json_schema", schema: SCHEMA } },
+    // Haiku has no server-side refusal fallback.
+    ...(model.includes("haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
+    output_config: { effort, format: { type: "json_schema", schema: SCHEMA } },
     system: SYSTEM,
     messages: [{
       role: "user",
@@ -241,6 +248,20 @@ async function readWithClaude(base64: string, mediaType: string, knownNames: str
   if ((response as any).stop_reason === "refusal") throw new Error("OCR refused");
   const text = (response.content as any[]).filter((b) => b.type === "text").map((b) => b.text).join("");
   return JSON.parse(text);
+}
+
+// A name read in Cyrillic where the price key is Latin («1000д» for «1000 d», «900 пoлo» for «900 polo»)
+// takes the known spelling, so the line gets its price.
+const CYR: Record<string, string> = { а: "a", б: "b", в: "b", г: "g", д: "d", е: "e", ж: "j", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "h", о: "o", п: "p", р: "p", с: "c", т: "t", у: "y", ф: "f", х: "x", ц: "c", ч: "ch", ш: "sh", ы: "i", э: "e", ю: "yu", я: "ya" };
+const loose = (s: string) => s.toLowerCase().replace(/[а-я]/g, (c) => CYR[c] ?? c).replace(/[^a-z0-9]/g, "");
+function snapNames(lists: PhotoList[], knownNames: string[]): PhotoList[] {
+  const byLoose = new Map<string, string>();
+  for (const k of knownNames) if (!byLoose.has(loose(k))) byLoose.set(loose(k), k);
+  const exact = new Set(knownNames.map((k) => key(k)));
+  return lists.map((l) => ({
+    ...l,
+    items: l.items.map((i) => (exact.has(key(i.name)) || !byLoose.has(loose(i.name)) ? i : { ...i, name: byLoose.get(loose(i.name))! })),
+  }));
 }
 
 function cleanLists(parsed: any): PhotoList[] {
