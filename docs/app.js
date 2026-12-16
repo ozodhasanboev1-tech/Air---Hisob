@@ -819,7 +819,8 @@
     $('dlUsd').textContent = fmt(t.usd) + ' $'; $('dlUzs').textContent = fmt(t.uzs) + ' so\'m'; $('dlTim').textContent = fmt(t.tim) + ' $';
     $('dlHint').textContent = dealers.list.length + ' ta diller';
     $('dlListPanel').hidden = !!dlSel; $('dlOne').hidden = !dlSel;
-    $('dlForm').innerHTML = dlDealerDraft && !dlSel ? dealerFormHtml() : '';
+    // On the list page: a new dealer, or a payment for a dealer picked in the form (+ Perechisleniya).
+    $('dlForm').innerHTML = dlSel ? '' : dlDealerDraft ? dealerFormHtml() : dlDraft ? dlEntryFormHtml() : '';
     if (dlSel) return renderDealer();
     const q = norm($('dlSearch').value || '');
     const last = {};
@@ -967,7 +968,7 @@
     const e = dlDraft;
     return `<form class="card" id="dlEntryForm">
       <div class="editing"><span>${e.id ? 'Yozuvni tahrirlash' : 'Yangi yozuv'}</span><button type="button" class="ghost" data-dlf="cancel">Bekor qilish</button></div>
-      <label>Diller<select data-de="dealer">${dealers.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map((d) => `<option value="${esc(d.id)}"${(e.dealer || dlSel) === d.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+      <label>Diller<select data-de="dealer">${e.dealer || dlSel ? '' : '<option value="" selected>— dillerni tanlang —</option>'}${dealers.list.slice().sort((a, b) => a.name.localeCompare(b.name)).map((d) => `<option value="${esc(d.id)}"${(e.dealer || dlSel) === d.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
       <div class="row">
         <label>Turi<select data-de="kind">${DL_KIND_OPTS.map(([v, l]) => `<option value="${v}"${e.kind === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Sana<input type="date" data-de="date" value="${esc(e.date)}"></label>
@@ -988,13 +989,16 @@
   $('dlSearch').addEventListener('input', renderDealers);
   $('dlRows').addEventListener('click', (ev) => { const tr = ev.target.closest('tr[data-dl]'); if (tr) { dlSel = tr.dataset.dl; dlDraft = null; dlDealerDraft = null; renderDealers(); window.scrollTo({ top: 0 }); } });
   $('dlBack').onclick = () => { dlSel = null; dlDraft = null; dlDealerDraft = null; renderDealers(); };
-  $('dlAdd').onclick = () => { dlDealerDraft = { id: null, name: '', region: '', phone: '', aliases: [] }; renderDealers(); };
+  // Owner 16.12: a bank transfer from any dealer, straight from the list.
+  $('dlAddPerech').onclick = () => { dlDealerDraft = null; dlDraft = { id: null, dealer: '', kind: 'payment', cur: 'usd', method: 'perechisleniya', date: today(), amount: 0, note: '' }; dlDelAsk = null; renderDealers(); dlFormInView(); };
+  $('dlAdd').onclick = () => { dlDraft = null; dlDealerDraft = { id: null, name: '', region: '', phone: '', aliases: [] }; renderDealers(); };
   $('dlEditDealer').onclick = () => { const d = dealers.list.find((x) => x.id === dlSel); if (d) { dlDealerDraft = Object.assign({}, d); renderDealers(); } };
   document.querySelector('.dlbtns').addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-dlnew]'); if (!b) return;
     const own = dealers.entries.filter((e) => e.dealer === dlSel);
     const cur = dlView === 'book' && dlBookCur ? dlBookCur : (own[own.length - 1] || {}).cur || 'usd';
-    dlDraft = { id: null, dealer: dlSel, kind: b.dataset.dlnew, cur, method: 'naqd', date: today(), amount: 0, note: '' };
+    const perech = b.dataset.dlnew === 'perech';
+    dlDraft = { id: null, dealer: dlSel, kind: perech ? 'payment' : b.dataset.dlnew, cur, method: perech ? 'perechisleniya' : 'naqd', date: today(), amount: 0, note: '' };
     dlDelAsk = null; renderDealers(); dlFormInView();
   });
   const pane = $('dealersPane');
@@ -1004,7 +1008,7 @@
     if (t.dataset.de && dlDraft) {
       dlDraft[t.dataset.de] = ['amount', 'sum_uzs', 'rate'].includes(t.dataset.de) ? parseNum(t.value) : t.value;
       if (t.dataset.de === 'kind') renderDealers();
-      if (t.dataset.de === 'sum_uzs' || t.dataset.de === 'rate') { const c = $('dlConv'); if (c) c.textContent = dlConvText(dlDraft); }
+      if (t.dataset.de === 'sum_uzs' || t.dataset.de === 'rate') { const c = $('dlConv'); if (c) c.textContent = dlConvText(dlDraft); const a = document.querySelector('#dlEntryForm input[data-de="amount"]'); if (a) a.closest('label').hidden = !!dlDraft.sum_uzs; }
     }
   });
   pane.addEventListener('click', async (ev) => {
@@ -1077,6 +1081,7 @@
         dlDealerDraft = null;
       } else if (ev.target.id === 'dlEntryForm') {
         const to = dlDraft.dealer || dlSel;
+        if (!to) throw new Error('Dillerni tanlang');
         await api('dealerEntrySave', { entry: Object.assign({}, dlDraft, { dealer: to }) });
         dlDraft = null;
         if (to !== dlSel) dlSel = to;  // moved to another dealer: follow it
