@@ -40,8 +40,20 @@ export async function upsertDealerEntry(e: DealerEntry) {
 export async function deleteDealerEntries(idPrefix: string) {
   return await rest(`dealer_entries?id=like.${encodeURIComponent(idPrefix)}*`, { method: "DELETE" });
 }
+// Dealer names are kept in Latin script (owner, 17.12.2026); the spelling from the post stays an alias.
+const UZ: Record<string, string> = { а: "a", б: "b", в: "v", г: "g", ғ: "g'", д: "d", е: "e", ё: "yo", ж: "j", з: "z", и: "i", й: "y", к: "k", қ: "q", л: "l", м: "m", н: "n", о: "o", ў: "o'", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "x", ҳ: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sh", ъ: "'", ь: "", ы: "i", э: "e", ю: "yu", я: "ya" };
+export function latinName(name: string): string {
+  if (!/[а-яёўқғҳ]/i.test(name)) return name.trim();
+  return name.trim().toLowerCase().replace(/[а-яёўқғҳ]/g, (c) => UZ[c] ?? c)
+    .replace(/(^|[\s(\-])([a-z])/g, (_m, p, c) => p + c.toUpperCase())
+    .replace(/\b(Aka|Opa)\b/g, (w) => w.toLowerCase());
+}
+
 export async function createDealer(name: string, aliases: string[] = []): Promise<Dealer> {
   const all = await listDealers();
+  const latinN = latinName(name);
+  if (latinN !== name.trim() && !aliases.includes(name.trim())) aliases = [...aliases, name.trim()];
+  name = latinN;
   let id = latin(name).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || `d-${Date.now().toString(36)}`;
   while (all.some((d) => d.id === id)) id += "-2";
   const [row] = await rest("dealers", {

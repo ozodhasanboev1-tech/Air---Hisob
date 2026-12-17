@@ -827,7 +827,7 @@
     dealers.entries.forEach((e) => { if (!last[e.dealer] || e.date > last[e.dealer]) last[e.dealer] = e.date; });
     const rows = dealers.list.filter((d) => !q || norm([d.name, d.region, ...(d.aliases || [])].join(' ')).includes(q))
       .map((d) => ({ d, usd: dlBalance(d.id, 'usd'), tim: dlBalance(d.id, 'tim'), uzs: dlBalance(d.id, 'uzs') }))
-      .sort((a, b) => (Math.abs(b.usd) + Math.abs(b.tim) + Math.abs(b.uzs) / 12000) - (Math.abs(a.usd) + Math.abs(a.tim) + Math.abs(a.uzs) / 12000) || a.d.name.localeCompare(b.d.name));
+      .sort((a, b) => a.d.name.localeCompare(b.d.name, 'uz', { sensitivity: 'base' })); // alphabetical (owner, 17.12)
     const doubts = new Set(dealers.entries.filter((e) => e.doubt || (e.sum_uzs != null && !e.rate)).map((e) => e.dealer));
     $('dlRows').innerHTML = rows.length ? rows.map(({ d, usd, tim, uzs }) => `<tr data-dl="${esc(d.id)}"><td>${esc(d.name)}${doubts.has(d.id) ? ' <span class="warn">⚠️</span>' : ''}<small>${esc([d.region, last[d.id] && 'oxirgi ' + fmtDate(last[d.id])].filter(Boolean).join(' · '))}</small></td>${balCell(usd)}${balCell(tim)}${balCell(uzs)}</tr>`).join('')
       : `<tr><td colspan="4" class="empty">${q ? 'Topilmadi' : '<b>Hali diller yo\'q</b>Izzat aka daftar sahifasini guruhga tashlasa, bot dillerni va qoldig\'ini o\'zi qo\'shadi.'}</td></tr>`;
