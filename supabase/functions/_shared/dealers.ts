@@ -182,7 +182,9 @@ export function kassaFirmId(name: string, firms: { id: string; name: string; ali
   return null;
 }
 
-export type Kassa = { date: string | null; name: string; amount: number; cur: Cur; mark: string };
+// curSaid: the post itself says which debt it pays (so'm/SA/LEAF, Timson, $/dollar, Doctor/Fresh, Air, «общий»).
+export type Kassa = { date: string | null; name: string; amount: number; cur: Cur; mark: string; curSaid: boolean };
+const USD_FIRM_RE = /(доктор|doctor|doktor|фреш|fresh|(^|[^\p{L}])(air|айр|эйр)([^\p{L}]|$)|общ|obsh|umumiy|умумий)/iu;
 // One cash post can hold one payment. The dealer's name is everything between the date and "Kassa".
 export function parseKassa(text: string): Kassa | null {
   if (!KASSA_RE.test(text)) return null;
@@ -199,7 +201,8 @@ export function parseKassa(text: string): Kassa | null {
   const markM = after.match(UZS_MARK_RE);
   const somish = !USD_MARK_RE.test(after) && (!!markM || amount >= 100000);
   const cur: Cur = somish ? "uzs" : TIMSON_RE.test(flat) ? "tim" : "usd";
-  return { date, name, amount, cur, mark: markM ? markM[2] : "" };
+  const curSaid = somish || TIMSON_RE.test(flat) || USD_MARK_RE.test(flat) || USD_FIRM_RE.test(flat);
+  return { date, name, amount, cur, mark: markM ? markM[2] : "", curSaid };
 }
 
 // ---------- bank prixod and kurs ----------

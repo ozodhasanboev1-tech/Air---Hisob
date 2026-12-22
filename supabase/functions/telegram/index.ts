@@ -1192,18 +1192,29 @@ async function bookDealerKassa(msg: any, text: string, k: Kassa, old: any, edite
   const prev = old?.original;
   const history = prev?.text && prev.text !== text ? [...(prev.history || []), { text: prev.text, at: prev.editedAt || prev.at }] : prev?.history || [];
   const doubt = isNew ? `yangi diller «${dealer.name}» ochildi` : !sure ? `«${k.name}» kimligi aniq emas, ${dealer.name} deb yozildi` : null;
+  // A dollar kassa that names no debt goes where the dealer owes (owner, 22.12): the general $ debt, or the
+  // Timson debt when only that one is open. An edited post keeps the currency it (or the owner) already has.
+  let cur: Cur = k.cur, why = "";
+  if (!k.curSaid && k.cur === "usd") {
+    if (old && old.dealer === dealer.id && (old.cur === "usd" || old.cur === "tim")) cur = old.cur;
+    else {
+      const all = (await listDealerEntries(dealer.id)).filter((e) => e.id !== id);
+      const usd = balanceOf(all, dealer.id, "usd"), tim = balanceOf(all, dealer.id, "tim");
+      if (usd <= 0.004 && tim > 0.004) { cur = "tim"; why = `ℹ️ Dollarda qarzi yo'q, Timsonda ${money(tim, "tim")} qarzi bor edi, shuning uchun Timsondan ayirildi.`; }
+    }
+  }
   await upsertDealerEntry({
-    id, dealer: dealer.id, cur: k.cur, kind: "payment", method: "naqd", date: k.date || tashkentDate(msg.date),
+    id, dealer: dealer.id, cur, kind: "payment", method: "naqd", date: k.date || tashkentDate(msg.date),
     amount: k.amount, note: k.mark ? `Kassa ${k.mark}` : "Kassa", doubt, source: "telegram", sender: who(from),
     original: { text, from: who(from), at: msg.date * 1000, ...(msg.edit_date ? { editedAt: msg.edit_date * 1000 } : {}), ...(history.length ? { history } : {}) },
     created_at: old?.created_at ?? msg.date * 1000,
   });
   await react(msg);
-  const state = await dealerState(dealer.id, k.cur, id);
+  const state = await dealerState(dealer.id, cur, id);
   if (edited && old) {
-    await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, k.cur)}.\n${state}`);
+    await notifyOwners(`✏️ Dillerlar: kassa o'zgartirildi. ${dealer.name}: ${money(old.amount, old.cur)} → ${money(k.amount, cur)}.\n${state}`);
   } else if (!old) {
-    await notifyOwners(`💵 Kassa: ${dealer.name} (${who(from)})\n${state}${doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating.` : ""}`);
+    await notifyOwners(`💵 Kassa: ${dealer.name} (${who(from)})\n${state}${why ? `\n${why}` : ""}${doubt ? `\n⚠️ ${doubt}. Noto'g'ri bo'lsa ilovada «Dillerlar» bo'limida tuzating.` : ""}`);
   }
 }
 
