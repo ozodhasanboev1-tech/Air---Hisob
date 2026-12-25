@@ -27,5 +27,5 @@ Telegram ichida @Air_Hisobi_bot orqali ochiladigan Mini App.
 
 - Sahifa: `docs/` dagi fayllarni o'zgartirib `main` ga push qiling — GitHub Pages o'zi yangilanadi.
 - Bot yoki API: `supabase/functions/` ni o'zgartirib `SUPABASE_ACCESS_TOKEN=... scripts/deploy-functions.sh`.
-- Funksiya sozlamalari (Supabase → Edge Functions → Secrets): `TELEGRAM_BOT_TOKEN`, `TG_WEBHOOK_SECRET`,
+- Funksiya sozlamalari (Supabase → Edge Functions → Secrets): `AIR_BOT_TOKEN` (shu botning tokeni; bo'lmasa `TELEGRAM_BOT_TOKEN` olinadi), `TG_WEBHOOK_SECRET`,
   `OWNER_IDS` (vergul bilan Telegram id'lar), `APP_URL`.
