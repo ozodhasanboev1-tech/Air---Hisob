@@ -1,6 +1,8 @@
 // Telegram Bot API calls and Mini App initData verification.
 
-const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN")!;
+// Supabase secrets are shared by every function in the project, and another bot's function
+// also reads TELEGRAM_BOT_TOKEN. AIR_BOT_TOKEN keeps this bot's token apart from it.
+const TOKEN = (Deno.env.get("AIR_BOT_TOKEN") || Deno.env.get("TELEGRAM_BOT_TOKEN"))!;
 
 export async function tg(method: string, body: Record<string, unknown>): Promise<any> {
   const res = await fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
