@@ -1,4 +1,4 @@
-"""AIR hisob-kitobi — Python servisi.
+"""AIR hisob-kitobi — Python servisi (hozircha faqat o'qish).
 
 Ishga tushirish:  python -m uvicorn main:app --reload
 Keyin brauzerda:  http://127.0.0.1:8000/docs
@@ -37,9 +37,11 @@ def salom():
     return {"xabar": "Servis ishlayapti"}
 
 
+# ---------- firmalar ----------
+
 @app.get("/firmalar")
 def firmalar():
-    """Barcha firmalar ro'yxati."""
+    """Barcha firmalar ro'yxati (kind='sklad' — ombor, masalan SA)."""
     return db.list_firms()
 
 
@@ -53,5 +55,38 @@ def balans(firm_id: str):
 
 @app.get("/firmalar/{firm_id}/harakatlar")
 def harakatlar(firm_id: str, dan: str = "2026-12-01", gacha: str = "2026-12-31"):
-    """Yuk va to'lovlar ro'yxati. Sanalar: YYYY-MM-DD."""
+    """Yuk va to'lovlar ro'yxati (tovarlar va Telegramdagi asli bilan). Sanalar: YYYY-MM-DD."""
     return db.list_entries(firm_id, dan, gacha)
+
+
+# ---------- dillerlar ----------
+
+@app.get("/dillerlar")
+def dillerlar():
+    """Dillerlar va ularning 3 ta qoldig'i: $, Timson $, so'm."""
+    return db.list_dealers()
+
+
+@app.get("/dillerlar/{dealer_id}")
+def diller(dealer_id: str):
+    """Bitta diller: qoldiqlari va barcha harakatlari (har biridan keyingi qoldiq bilan)."""
+    d = db.dealer_detail(dealer_id)
+    if not d:
+        raise HTTPException(404, "Bunday diller yo'q")
+    return d
+
+
+# ---------- ombor ----------
+
+@app.get("/ombor/{firm_id}")
+def ombor(firm_id: str):
+    """Ombor (masalan SA): har bir tovar qoldig'i va kirim/chiqim harakatlari."""
+    return db.stock(firm_id)
+
+
+# ---------- rasmlar ----------
+
+@app.get("/rasm")
+def rasm(path: str):
+    """Telegramdan saqlangan rasm (skrinshot) uchun 1 soatlik havola."""
+    return {"url": db.photo_url(path)}
