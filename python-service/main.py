@@ -12,8 +12,13 @@ from fastapi.responses import JSONResponse
 import db
 
 
-def tokenni_tekshir(x_token: str = Header(default="")):
-    """Har bir so'rovdan oldin ishlaydi: token noto'g'ri bo'lsa, 401 qaytaradi."""
+def tokenni_tekshir(request: Request, x_token: str = Header(default="")):
+    """Har bir so'rovdan oldin ishlaydi: token noto'g'ri bo'lsa, 401 qaytaradi.
+
+    Faqat "/" ochiq: hosting (Render) servis tirikligini shu manzil orqali tekshiradi.
+    """
+    if request.url.path == "/":
+        return
     if x_token != os.environ["APP_TOKEN"]:
         raise HTTPException(401, "Token noto'g'ri")
 
