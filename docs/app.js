@@ -153,6 +153,7 @@
   function showTab(name) {
     document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === name));
     document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== name; });
+    if (name === 'ship') drawPicker();
     window.scrollTo({ top: 0 });
   }
   document.querySelector('.tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
@@ -332,13 +333,48 @@
     const tb = $('itemRows');
     if (!items.length) tb.innerHTML = '<tr><td colspan="5" class="empty">Ro\'yxatni joylab «Ro\'yxatni ajratish»ni bosing yoki qatorni qo\'lda qo\'shing.</td></tr>';
     else tb.innerHTML = items.map((it, i) => `<tr>
-      <td><input id="in${i}" data-i="${i}" data-f="name" value="${esc(it.name)}" aria-label="Tovar nomi"></td>
+      <td><input id="in${i}" data-i="${i}" data-f="name" list="prodList" value="${esc(it.name)}" aria-label="Tovar nomi"></td>
       <td class="r"><input class="n num" data-i="${i}" data-f="qty" inputmode="decimal" value="${it.qty || ''}" aria-label="Karobka soni"></td>
       <td class="r"><input class="n num" data-i="${i}" data-f="price" inputmode="decimal" value="${it.price || ''}" placeholder="narx" aria-label="Narxi"></td>
       <td class="r num" id="is${i}">${fmt(it.qty * it.price)}</td>
       <td><button type="button" class="ghost danger" data-del="${i}" aria-label="Qatorni o'chirish">×</button></td></tr>`).join('');
-    updShipTotal();
+    updShipTotal(); drawPicker();
   }
+  // The firm's products (its price list, or names seen in its shipments when it has none), each with its latest price,
+  // so a load typed by hand is picked from the list instead of typed (owner, 28.12).
+  function productList() {
+    const prices = lastPrices(), seen = new Map();
+    Object.keys(priceList).forEach((k) => { if (!seen.has(norm(k))) seen.set(norm(k), k); });
+    // A firm with a price list shows only that list (shipments hold typos such as «900polo»).
+    if (!seen.size) entries.filter((e) => e.kind === 'shipment').forEach((e) => (e.items || []).forEach((it) => { const n = (it.name || '').trim(); if (n && !seen.has(norm(n))) seen.set(norm(n), n); }));
+    return [...seen.entries()].map(([k, name]) => ({ name, price: prices[k] || 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }));
+  }
+  function drawPicker() {
+    const list = productList(), q = norm($('pickSearch').value || '');
+    const inShip = new Map(); items.forEach((it) => { if (it.name.trim()) inShip.set(norm(it.name), (inShip.get(norm(it.name)) || 0) + (it.qty || 0)); });
+    const shown = q ? list.filter((p) => norm(p.name).includes(q)) : list;
+    $('prodList').innerHTML = list.map((p) => `<option value="${esc(p.name)}"></option>`).join('');
+    $('pickList').innerHTML = shown.length ? shown.map((p) => {
+      const on = inShip.has(norm(p.name)), q2 = inShip.get(norm(p.name));
+      return `<button type="button" role="listitem" class="${on ? 'on' : ''}" data-pick="${esc(p.name)}">${esc(p.name)}<small class="num">${p.price ? fmt(p.price) + ' $' : 'narxsiz'}${on ? ' · ' + (q2 ? fmt(q2) : '✓') : ''}</small></button>`;
+    }).join('') : `<span class="empty">${list.length ? 'Topilmadi. «+ Qator qo\'shish» bilan yangi tovar yozing.' : 'Bu firmada hali tovar yo\'q. «Tovarlar» bo\'limida qo\'shing yoki qatorni qo\'lda yozing.'}</span>`;
+  }
+  $('pickSearch').addEventListener('input', drawPicker);
+  $('pickList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick]'); if (!b) return;
+    const name = b.dataset.pick;
+    let i = items.findIndex((it) => norm(it.name) === norm(name));
+    if (i < 0) {
+      const empty = items.findIndex((it) => !it.name.trim());
+      const row = { name, qty: 0, price: lastPrices()[norm(name)] || 0 };
+      if (empty >= 0) items[empty] = row; else items.push(row);
+      i = empty >= 0 ? empty : items.length - 1;
+      drawItems();
+    }
+    const qty = document.querySelector(`#itemRows input[data-i="${i}"][data-f="qty"]`);
+    if (qty) { qty.focus(); qty.select(); }
+  });
   // Discount for the shipment being edited: its own when editing, else the firm's current one.
   let shipDiscount = 0;
   function firmDiscount() { return (firms.find((x) => x.id === firm) || {}).discountPct || 0; }
@@ -348,7 +384,13 @@
     $('shipTotal').textContent = fmt(shipDiscount ? net : t);
     $('shipDisc').textContent = shipDiscount ? fmt(t) + ' $ − ' + fmt(shipDiscount) + '% chegirma' : '';
   }
-  $('itemRows').addEventListener('input', (e) => { const i = e.target.dataset.i, f = e.target.dataset.f; if (i == null) return; items[i][f] = f === 'name' ? e.target.value : parseNum(e.target.value); updShipTotal(); });
+  $('itemRows').addEventListener('input', (e) => { const i = e.target.dataset.i, f = e.target.dataset.f; if (i == null) return; items[i][f] = f === 'name' ? e.target.value : parseNum(e.target.value); updShipTotal(); if (f === 'qty') drawPicker(); });
+  $('itemRows').addEventListener('change', (e) => {
+    const i = e.target.dataset.i; if (i == null || e.target.dataset.f !== 'name') return;
+    const p = lastPrices()[norm(items[i].name)];
+    if (p && !items[i].price) { items[i].price = p; const el = document.querySelector(`#itemRows input[data-i="${i}"][data-f="price"]`); if (el) el.value = p; updShipTotal(); }
+    drawPicker();
+  });
   $('itemRows').addEventListener('click', (e) => { const d = e.target.dataset.del; if (d != null) { items.splice(+d, 1); drawItems(); } });
   $('addRow').onclick = () => { items.push({ name: '', qty: 0, price: 0 }); drawItems(); const el = $('in' + (items.length - 1)); el && el.focus(); };
   $('parseBtn').onclick = () => {
@@ -361,7 +403,7 @@
     drawItems();
     msg('shipMsg', parsed.length + ' ta tovar ajratildi' + (noPrice ? ', ' + noPrice + ' tasiga narx yozing' : ''));
   };
-  function resetShip() { shipDiscount = firmDiscount(); items = []; shipEditId = null; $('shipDate').value = today(); $('shipNote').value = ''; $('shipPaste').value = ''; $('shipEditing').hidden = true; drawItems(); }
+  function resetShip() { shipDiscount = firmDiscount(); items = []; shipEditId = null; $('shipDate').value = today(); $('shipNote').value = ''; $('shipPaste').value = ''; $('pickSearch').value = ''; $('shipEditing').hidden = true; drawItems(); }
   $('shipCancel').onclick = () => { resetShip(); msg('shipMsg', ''); showTab('ledger'); };
   $('shipForm').addEventListener('submit', async (e) => {
     e.preventDefault();
