@@ -926,7 +926,7 @@
       <div class="book"><div class="bktitle">${esc(d.name)} — ${CUR_NAME[cur]}${cur === 'uzs' ? " (so'm)" : ' ($)'}</div>
       <table><thead><tr><th>Sana</th><th>Nima</th><th class="r">+ / −</th><th class="r">Qoldiq</th></tr></thead>
       <tbody>${lines.length ? lines.join('') : '<tr><td colspan="4" class="empty">Bu qarzda hali yozuv yo\'q</td></tr>'}</tbody></table>
-      <p class="example">Qatorni bossangiz, uning aslini (rasm, xabar) va tahrirlashni ko'rasiz.</p></div>`;
+      <p class="example">Noto'g'ri qatorni bossangiz, uni tahrirlash yoki o'chirish mumkin. Aslini (rasm, xabar) «Batafsil»da ko'rasiz.</p></div>`;
   }
   // One movement card. In the all-dealers feed (withDealer) it also names the dealer, and the name opens its page.
   function dlCard(e, ops, withDealer) {
@@ -1025,7 +1025,7 @@
       <label${e.kind === 'payment' && e.method === 'perechisleniya' && e.cur !== 'uzs' && e.sum_uzs ? ' hidden' : ''}>Summa${e.kind === 'adjust' || e.kind === 'opening' ? ' <small>(minus bilan: diller ortiqcha to\'lagan / qarz kamayadi)</small>' : ''}<input data-de="amount" inputmode="decimal" value="${e.amount ? fmt(e.amount) : ''}" placeholder="${e.cur === 'uzs' ? '176 904 000' : '6 048'}"></label>
       ${e.kind === 'opening' ? '<p class="example">Ostatka sanasi va undan oldingi yozuvlar qoldiqqa qayta qo\'shilmaydi.</p>' : ''}
       <label>Izoh<input data-de="note" value="${esc(e.note || '')}" placeholder="nima uchun, kim orqali…"></label>
-      <div class="row" style="justify-content:flex-end"><span class="msg" id="dlEntryMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
+      <div class="row" style="justify-content:flex-end">${e.id ? '<button type="button" class="ghost danger" data-dlf="edel" style="flex:0 0 auto;margin-right:auto">O\'chirish</button>' : ''}<span class="msg" id="dlEntryMsg"></span><button type="submit" class="primary" style="flex:0 0 auto">Saqlash</button></div>
     </form>`;
   }
   $('dlSearch').addEventListener('input', renderDealers);
@@ -1083,6 +1083,12 @@
     if (c.dataset.dlfeed) { dlFeedKind = c.dataset.dlfeed; dlFeedN = 30; return renderDealers(); }
     if (c.dataset.dlmore) { dlFeedN += 30; return renderDealers(); }
     if (c.dataset.dlf === 'cancel') { dlDraft = null; return renderDealers(); }
+    // A wrong line is deleted from its edit form (a tap on the notebook row opens it), after a second tap.
+    if (c.dataset.dlf === 'edel') {
+      if (!dlDraft || !dlDraft.id || !confirmDel(c)) return;
+      try { await api('dealerEntryDelete', { id: dlDraft.id }); dlDraft = null; haptic('success'); await load(true); } catch (err) { msg('dlEntryMsg', err.message, true); }
+      return;
+    }
     if (c.dataset.dlf === 'dcancel') { dlDealerDraft = null; return renderDealers(); }
     if (c.dataset.dlf === 'ddel') {
       if (!confirmDel(c)) return;
