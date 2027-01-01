@@ -2,7 +2,7 @@
 // row <-> entry mapping, number formatting and Tashkent dates.
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
-const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SB_KEY = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 export async function rest(path: string, init: RequestInit = {}): Promise<any> {
   const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
